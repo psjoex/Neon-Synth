@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import vkBridge from '@vkontakte/vk-bridge';
+import { bridge } from './vkInit';
 
 // ============================================================================
 // 1. СЛОВАРЬ ЛОКАЛИЗАЦИИ (RU / EN) — В САМОМ ВЕРХУ КОДА
@@ -101,6 +101,25 @@ declare global {
 
 const BEST_SCORE_STORAGE_KEY = 'neon_synthesis_best_score_v1';
 
+// Резервное хранение в оперативной памяти на случай, если браузер блокирует localStorage в стороннем iframe ВК (SecurityError)
+let memoryBestScore = 0;
+
+function safeStorageGet(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Безопасное игнорирование SecurityError в стороннем iframe
+  }
+}
+
 window.PlatformSDK = {
   isGameplayActive: false,
   onAudioPauseChange: undefined,
@@ -109,21 +128,13 @@ window.PlatformSDK = {
 
   /**
    * 1. Определение среды запуска:
-   * Проверяет, запущена ли игра внутри ВКонтакте (наличие параметров vk_app_id / vk_platform или встроенного окружения ВК).
+   * Определяет запуск внутри ВК только через new URLSearchParams(window.location.search).has('vk_app_id')
+   * без обращения к window.top.location (чтобы исключить CORS SecurityError в iframe).
    */
   isVKEnvironment(): boolean {
     try {
-      const search = window.location.search || '';
-      const hash = window.location.hash || '';
-      const params = new URLSearchParams(search);
-      const hasVkParams =
-        params.has('vk_app_id') ||
-        params.has('vk_user_id') ||
-        params.has('vk_platform') ||
-        search.includes('vk_app_id=') ||
-        hash.includes('vk_app_id=');
-      return Boolean(hasVkParams);
-    } catch (e) {
+      return new URLSearchParams(window.location.search).has('vk_app_id');
+    } catch {
       return false;
     }
   },
@@ -134,12 +145,14 @@ window.PlatformSDK = {
   preloadRewardedAds(): void {
     if (!this.isVKEnvironment()) return;
     try {
-      vkBridge
-        .send('VKWebAppCheckNativeAds', { ad_format: 'reward' as any })
-        .catch(() => {
-          // Безопасное игнорирование ошибок предзагрузки
-        });
-    } catch (e) {
+      if (bridge && typeof bridge.send === 'function') {
+        bridge
+          .send('VKWebAppCheckNativeAds', { ad_format: 'reward' })
+          .catch(() => {
+            // Безопасное игнорирование ошибок предзагрузки
+          });
+      }
+    } catch {
       // Безопасное игнорирование ошибок предзагрузки
     }
   },
@@ -150,23 +163,25 @@ window.PlatformSDK = {
    */
   async init(): Promise<number> {
     try {
-      vkBridge.send('VKWebAppInit').catch(() => {});
-    } catch (e) {
+      if (bridge && typeof bridge.send === 'function') {
+        bridge.send('VKWebAppInit').catch(() => {});
+      }
+    } catch {
       // Безопасное игнорирование ошибок вне ВКонтакте
     }
 
     // Предзагружаем рекламный ролик заранее при старте игры
     try {
       this.preloadRewardedAds();
-    } catch (e) {}
+    } catch {}
 
     let best = this.loadBestScore();
 
     // Подгружаем рекорд из облачного хранилища VK Storage в фоне, не блокируя старт игры
-    if (this.isVKEnvironment()) {
+    if (this.isVKEnvironment() && bridge && typeof bridge.send === 'function') {
       try {
         const res = await Promise.race([
-          vkBridge.send('VKWebAppStorageGet', {
+          bridge.send('VKWebAppStorageGet', {
             keys: [BEST_SCORE_STORAGE_KEY],
           }),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
@@ -175,14 +190,11 @@ window.PlatformSDK = {
         const parsed = vkItem?.value ? parseInt(vkItem.value, 10) : 0;
         if (Number.isFinite(parsed) && parsed > best) {
           best = parsed;
-          try {
-            localStorage.setItem(BEST_SCORE_STORAGE_KEY, String(best));
-          } catch (err) {
-            // Игнорируем ошибку localStorage
-          }
+          memoryBestScore = best;
+          safeStorageSet(BEST_SCORE_STORAGE_KEY, String(best));
         }
-      } catch (e) {
-        // Если VK Storage недоступен — используем localStorage
+      } catch {
+        // Если VK Storage недоступен — используем локальный/in-memory рекорд
       }
     }
 
@@ -216,10 +228,10 @@ window.PlatformSDK = {
     this.gameplayStop();
     if (this.onAudioPauseChange) this.onAudioPauseChange(true);
 
-    if (this.isVKEnvironment()) {
+    if (this.isVKEnvironment() && bridge && typeof bridge.send === 'function') {
       try {
-        vkBridge
-          .send('VKWebAppShowNativeAds', { ad_format: 'interstitial' as any })
+        bridge
+          .send('VKWebAppShowNativeAds', { ad_format: 'interstitial' })
           .catch(() => {
             // Если полноэкранная реклама не показалась, продолжаем перезапуск игры
           })
@@ -229,7 +241,7 @@ window.PlatformSDK = {
             if (onClose) onClose();
             this.preloadRewardedAds();
           });
-      } catch (e) {
+      } catch {
         if (this.onAdOverlayChange) this.onAdOverlayChange(null);
         if (this.onAudioPauseChange) this.onAudioPauseChange(false);
         if (onClose) onClose();
@@ -263,11 +275,11 @@ window.PlatformSDK = {
       this.preloadRewardedAds();
     };
 
-    if (this.isVKEnvironment()) {
+    if (this.isVKEnvironment() && bridge && typeof bridge.send === 'function') {
       try {
-        vkBridge
-          .send('VKWebAppShowNativeAds', { ad_format: 'reward' as any })
-          .then((data) => {
+        bridge
+          .send('VKWebAppShowNativeAds', { ad_format: 'reward' })
+          .then((data: any) => {
             // Сначала возвращаем звук и разблокируем игру, затем начисляем бонус
             restoreAfterAd();
             if (data && data.result === true) {
@@ -288,7 +300,7 @@ window.PlatformSDK = {
             }
             if (onClose) onClose();
           });
-      } catch (e) {
+      } catch {
         restoreAfterAd();
         if (this.onToastMessage) {
           this.onToastMessage('Реклама сейчас недоступна, попробуйте позже');
@@ -310,39 +322,38 @@ window.PlatformSDK = {
   },
 
   /**
-   * Сохранение лучшего рекорда игрока (в localStorage и VK Storage).
+   * Сохранение лучшего рекорда игрока (в памяти, localStorage и VK Storage).
    */
   saveBestScore(score: number): void {
     const cleanScore = Math.floor(score);
-    try {
-      const currentBest = this.loadBestScore();
-      if (cleanScore > currentBest) {
-        localStorage.setItem(BEST_SCORE_STORAGE_KEY, String(cleanScore));
-        if (this.isVKEnvironment()) {
-          vkBridge
+    const currentBest = this.loadBestScore();
+    if (cleanScore > currentBest) {
+      memoryBestScore = cleanScore;
+      safeStorageSet(BEST_SCORE_STORAGE_KEY, String(cleanScore));
+      if (this.isVKEnvironment() && bridge && typeof bridge.send === 'function') {
+        try {
+          bridge
             .send('VKWebAppStorageSet', {
               key: BEST_SCORE_STORAGE_KEY,
               value: String(cleanScore),
             })
             .catch(() => {});
-        }
+        } catch {}
       }
-    } catch (e) {
-      // Игнорируем ошибку, если localStorage заблокирован в iframe
     }
   },
 
   /**
-   * Загрузка лучшего рекорда игрока из localStorage с защитой try/catch.
+   * Загрузка лучшего рекорда игрока из безопасного хелпера localStorage или оперативной памяти.
    */
   loadBestScore(): number {
-    try {
-      const raw = localStorage.getItem(BEST_SCORE_STORAGE_KEY);
-      const parsed = raw ? parseInt(raw, 10) : 0;
-      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-    } catch (e) {
-      return 0;
+    const raw = safeStorageGet(BEST_SCORE_STORAGE_KEY);
+    const parsed = raw ? parseInt(raw, 10) : 0;
+    const validStorageScore = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    if (validStorageScore > memoryBestScore) {
+      memoryBestScore = validStorageScore;
     }
+    return memoryBestScore;
   },
 };
 
@@ -1328,8 +1339,10 @@ export default function App() {
       }
     };
     try {
-      vkBridge.subscribe(onVKBridgeEvent);
-    } catch (e) {}
+      if (bridge && typeof bridge.subscribe === 'function') {
+        bridge.subscribe(onVKBridgeEvent);
+      }
+    } catch {}
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('blur', handlePause);
@@ -1340,8 +1353,10 @@ export default function App() {
 
     return () => {
       try {
-        vkBridge.unsubscribe(onVKBridgeEvent);
-      } catch (e) {}
+        if (bridge && typeof bridge.unsubscribe === 'function') {
+          bridge.unsubscribe(onVKBridgeEvent);
+        }
+      } catch {}
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('blur', handlePause);
       window.removeEventListener('focus', handleResume);
