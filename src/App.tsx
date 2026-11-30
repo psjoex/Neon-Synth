@@ -81,6 +81,9 @@ export interface PlatformSDKInterface {
   isGameplayActive: boolean;
   onAudioPauseChange?: (paused: boolean) => void;
   onAdOverlayChange?: (message: string | null) => void;
+  onToastMessage?: (message: string) => void;
+  isVKEnvironment: () => boolean;
+  preloadRewardedAds: () => void;
   init: () => Promise<number>;
   gameplayStart: () => void;
   gameplayStop: () => void;
@@ -99,30 +102,73 @@ declare global {
 
 const BEST_SCORE_STORAGE_KEY = 'neon_synthesis_best_score_v1';
 
-// Гарантируем доступ к vkBridge в глобальной области и запускаем VKWebAppInit
-window.vkBridge = vkBridge;
+// Гарантируем доступ к vkBridge в глобальной области
+if (!window.vkBridge) {
+  window.vkBridge = vkBridge;
+}
 
 window.PlatformSDK = {
   isGameplayActive: false,
   onAudioPauseChange: undefined,
   onAdOverlayChange: undefined,
+  onToastMessage: undefined,
 
   /**
-   * Инициализация SDK платформы (VK Bridge) и загрузка сохранённого рекорда.
+   * 1. Определение среды запуска:
+   * Проверяет наличие window.vkBridge и параметров запуска ВКонтакте в URL (vk_app_id).
+   */
+  isVKEnvironment(): boolean {
+    try {
+      const search = window.location.search || '';
+      const hash = window.location.hash || '';
+      const params = new URLSearchParams(search);
+      const hasVkAppId =
+        params.has('vk_app_id') ||
+        search.includes('vk_app_id=') ||
+        hash.includes('vk_app_id=');
+      return Boolean(window.vkBridge && hasVkAppId);
+    } catch (e) {
+      return false;
+    }
+  },
+
+  /**
+   * 3. Предзагрузка рекламы за вознаграждение в фоне через VKWebAppCheckNativeAds.
+   */
+  preloadRewardedAds(): void {
+    if (!this.isVKEnvironment() || !window.vkBridge) return;
+    try {
+      window.vkBridge
+        .send('VKWebAppCheckNativeAds', { ad_format: 'reward' })
+        .catch(() => {
+          // Безопасное игнорирование ошибок предзагрузки
+        });
+    } catch (e) {
+      // Безопасное игнорирование ошибок предзагрузки
+    }
+  },
+
+  /**
+   * Инициализация SDK платформы (VK Bridge), предзагрузка рекламы и загрузка рекорда.
    */
   async init(): Promise<number> {
     try {
-      await vkBridge.send('VKWebAppInit');
+      if (window.vkBridge) {
+        await window.vkBridge.send('VKWebAppInit');
+      }
     } catch (e) {
       // Безопасное игнорирование ошибок вне ВКонтакте
     }
 
+    // Предзагружаем рекламный ролик заранее при старте игры
+    this.preloadRewardedAds();
+
     let best = this.loadBestScore();
 
     // Подгружаем рекорд из облачного хранилища VK Storage, если игра запущена внутри ВК
-    if (vkBridge.isEmbedded()) {
+    if (this.isVKEnvironment() && window.vkBridge) {
       try {
-        const res = await vkBridge.send('VKWebAppStorageGet', {
+        const res = await window.vkBridge.send('VKWebAppStorageGet', {
           keys: [BEST_SCORE_STORAGE_KEY],
         });
         const vkItem = res.keys?.find((k) => k.key === BEST_SCORE_STORAGE_KEY);
@@ -150,11 +196,6 @@ window.PlatformSDK = {
   gameplayStart(): void {
     if (this.isGameplayActive) return;
     this.isGameplayActive = true;
-    try {
-      // Дополнительные вызовы для Яндекс Игр / GamePush при необходимости
-    } catch (e) {
-      // Игнорируем ошибки вне портала
-    }
   },
 
   /**
@@ -164,11 +205,6 @@ window.PlatformSDK = {
   gameplayStop(): void {
     if (!this.isGameplayActive) return;
     this.isGameplayActive = false;
-    try {
-      // Дополнительные вызовы для Яндекс Игр / GamePush при необходимости
-    } catch (e) {
-      // Игнорируем ошибки вне портала
-    }
   },
 
   /**
@@ -180,16 +216,24 @@ window.PlatformSDK = {
     this.gameplayStop();
     if (this.onAudioPauseChange) this.onAudioPauseChange(true);
 
-    if (vkBridge.isEmbedded()) {
-      vkBridge
-        .send('VKWebAppShowNativeAds', { ad_format: 'interstitial' })
-        .catch(() => {
-          // Если реклама не показалась (например, лимит или тестирование), продолжаем игру
-        })
-        .finally(() => {
-          if (this.onAudioPauseChange) this.onAudioPauseChange(false);
-          if (onClose) onClose();
-        });
+    if (this.isVKEnvironment() && window.vkBridge) {
+      try {
+        window.vkBridge
+          .send('VKWebAppShowNativeAds', { ad_format: 'interstitial' })
+          .catch(() => {
+            // Если полноэкранная реклама не показалась, продолжаем перезапуск игры
+          })
+          .finally(() => {
+            if (this.onAdOverlayChange) this.onAdOverlayChange(null);
+            if (this.onAudioPauseChange) this.onAudioPauseChange(false);
+            if (onClose) onClose();
+            this.preloadRewardedAds();
+          });
+      } catch (e) {
+        if (this.onAdOverlayChange) this.onAdOverlayChange(null);
+        if (this.onAudioPauseChange) this.onAudioPauseChange(false);
+        if (onClose) onClose();
+      }
       return;
     }
 
@@ -203,40 +247,65 @@ window.PlatformSDK = {
   },
 
   /**
-   * Показ рекламы за вознаграждение (Rewarded Video) через VK Bridge для бустеров и «Второго шанса».
-   * На время показа глушит звук и ставит игру на паузу. При успешном просмотре вызывает onReward().
+   * 2. Показ рекламы за вознаграждение (Rewarded Video) через VK Bridge для бустеров («Встряхнуть», «Бомба») и «Второго шанса».
+   * На время показа глушит звук и ставит игру на паузу.
+   * Начисляет бонус ТОЛЬКО если промис VKWebAppShowNativeAds успешно вернул { result: true }.
    */
   showRewarded(onReward: () => void, onClose?: () => void): void {
     this.gameplayStop();
     if (this.onAudioPauseChange) this.onAudioPauseChange(true);
 
-    if (vkBridge.isEmbedded()) {
-      vkBridge
-        .send('VKWebAppShowNativeAds', { ad_format: 'reward' })
-        .then((data) => {
-          if (data.result) {
-            onReward();
-          }
-        })
-        .catch(() => {
-          // Ошибка показа Rewarded-видео: награда не выдаётся
-        })
-        .finally(() => {
-          if (this.onAudioPauseChange) this.onAudioPauseChange(false);
-          if (onClose) onClose();
-          this.gameplayStart();
-        });
+    const restoreAfterAd = () => {
+      if (this.onAdOverlayChange) this.onAdOverlayChange(null);
+      if (this.onAudioPauseChange) this.onAudioPauseChange(false);
+      this.gameplayStart();
+      // В фоне предзагружаем следующий рекламный ролик
+      this.preloadRewardedAds();
+    };
+
+    if (this.isVKEnvironment() && window.vkBridge) {
+      try {
+        window.vkBridge
+          .send('VKWebAppShowNativeAds', { ad_format: 'reward' })
+          .then((data) => {
+            // Сначала возвращаем звук и разблокируем игру, затем начисляем бонус
+            restoreAfterAd();
+            if (data && data.result === true) {
+              onReward();
+            } else {
+              if (this.onToastMessage) {
+                this.onToastMessage('Реклама сейчас недоступна, попробуйте позже');
+              }
+            }
+            if (onClose) onClose();
+          })
+          .catch(() => {
+            // Если пользователь закрыл рекламу раньше времени, возникла ошибка или нет доступной рекламы:
+            // НЕ начисляем бонус, разблокируем интерфейс и показываем уведомление
+            restoreAfterAd();
+            if (this.onToastMessage) {
+              this.onToastMessage('Реклама сейчас недоступна, попробуйте позже');
+            }
+            if (onClose) onClose();
+          });
+      } catch (e) {
+        restoreAfterAd();
+        if (this.onToastMessage) {
+          this.onToastMessage('Реклама сейчас недоступна, попробуйте позже');
+        }
+        if (onClose) onClose();
+      }
       return;
     }
 
-    // Локальная симуляция Rewarded-рекламы (600 мс) вне ВКонтакте
+    // Если игра открыта вне ВК (напрямую в браузере) — симуляция с индикатором загрузки и выдачей бонуса для тестирования
     if (this.onAdOverlayChange) this.onAdOverlayChange('rewarded');
     setTimeout(() => {
       if (this.onAdOverlayChange) this.onAdOverlayChange(null);
       if (this.onAudioPauseChange) this.onAudioPauseChange(false);
+      this.gameplayStart();
       onReward();
       if (onClose) onClose();
-      this.gameplayStart();
     }, 600);
   },
 
@@ -249,8 +318,8 @@ window.PlatformSDK = {
       const currentBest = this.loadBestScore();
       if (cleanScore > currentBest) {
         localStorage.setItem(BEST_SCORE_STORAGE_KEY, String(cleanScore));
-        if (vkBridge.isEmbedded()) {
-          vkBridge
+        if (this.isVKEnvironment() && window.vkBridge) {
+          window.vkBridge
             .send('VKWebAppStorageSet', {
               key: BEST_SCORE_STORAGE_KEY,
               value: String(cleanScore),
@@ -1087,8 +1156,10 @@ export default function App() {
   const [isBombMode, setIsBombMode] = useState<boolean>(false);
   const [isGameOver, setIsGameOver] = useState<boolean>(false);
   const [adOverlayType, setAdOverlayType] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [orbCount, setOrbCount] = useState<number>(0);
 
+  const toastTimerRef = useRef<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const nextPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const evoCanvasRefs = useRef<(HTMLCanvasElement | null)[]>([]);
@@ -1206,6 +1277,16 @@ export default function App() {
 
     window.PlatformSDK.onAdOverlayChange = (msg: string | null) => {
       setAdOverlayType(msg);
+    };
+
+    window.PlatformSDK.onToastMessage = (msg: string) => {
+      setToastMessage(msg);
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setToastMessage(null);
+      }, 3200);
     };
 
     window.PlatformSDK.init().then((loadedBest) => {
@@ -2495,7 +2576,18 @@ export default function App() {
         </div>
       )}
 
-      {/* ИНДИКАТОР СИМУЛЯЦИИ ВЫЗОВА РЕКЛАМЫ PlatformSDK */}
+      {/* ВСПЛЫВАЮЩЕЕ УВЕДОМЛЕНИЕ ПРИ НЕДОСТУПНОСТИ РЕКЛАМЫ ВК */}
+      {toastMessage && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-900/95 border border-rose-500/60 text-rose-100 text-xs sm:text-sm font-bold shadow-xl flex items-center gap-2.5 max-w-[92vw]">
+          <svg className="w-4 h-4 text-rose-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+            <circle cx="12" cy="12" r="10" />
+            <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01" />
+          </svg>
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
+      {/* ИНДИКАТОР СИМУЛЯЦИИ ВЫЗОВА РЕКЛАМЫ PlatformSDK (ВНЕ ВК) */}
       {adOverlayType && (
         <div className="fixed inset-0 z-50 bg-slate-950/90 flex flex-col items-center justify-center p-4 text-center">
           <div className="w-12 h-12 rounded-full border-4 border-sky-400 border-t-transparent animate-spin mb-3" />
