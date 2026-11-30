@@ -1,6 +1,21 @@
 <!doctype html>
 <html lang="ru">
   <head>
+    <script>
+      (function () {
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ handler: 'VKWebAppInit', params: {}, type: 'vk-connect' }, '*');
+          }
+          if (window.AndroidBridge && typeof window.AndroidBridge.VKWebAppInit === 'function') {
+            window.AndroidBridge.VKWebAppInit('{}');
+          }
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.VKWebAppInit) {
+            window.webkit.messageHandlers.VKWebAppInit.postMessage({});
+          }
+        } catch (e) {}
+      })();
+    </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>Неоновый Синтез — Физическое Слияние</title>
