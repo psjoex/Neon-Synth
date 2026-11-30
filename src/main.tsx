@@ -1,18 +1,17 @@
 import { createRoot } from 'react-dom/client';
+import vkBridge from '@vkontakte/vk-bridge';
 import App from './App.tsx';
 import './index.css';
 
-// Безопасная инициализация VK Bridge через глобальный объект window.vkBridge
+// Гарантированный неблокирующий запуск VKWebAppInit до рендера интерфейса
 try {
-  const win = window as any;
-  if (win.vkBridge && typeof win.vkBridge.send === 'function') {
-    win.vkBridge.send('VKWebAppInit').catch(() => {});
-  }
+  vkBridge.send('VKWebAppInit').catch(() => {});
 } catch (e) {
-  // Безопасное игнорирование вне ВКонтакте
+  // Безопасное игнорирование ошибок вне ВКонтакте
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
+
 
 
 
