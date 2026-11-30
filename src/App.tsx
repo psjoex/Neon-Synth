@@ -4,7 +4,6 @@
  */
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import vkBridge from '@vkontakte/vk-bridge';
 
 // ============================================================================
 // 1. СЛОВАРЬ ЛОКАЛИЗАЦИИ (RU / EN) — В САМОМ ВЕРХУ КОДА
@@ -93,19 +92,22 @@ export interface PlatformSDKInterface {
   loadBestScore: () => number;
 }
 
+export interface VKBridgeGlobal {
+  send: (method: string, props?: Record<string, any>) => Promise<any>;
+  subscribe: (listener: (event: { detail: { type: string; data?: any } }) => void) => void;
+  unsubscribe: (listener: (event: { detail: { type: string; data?: any } }) => void) => void;
+  isEmbedded?: () => boolean;
+  isIframe?: () => boolean;
+}
+
 declare global {
   interface Window {
     PlatformSDK: PlatformSDKInterface;
-    vkBridge?: typeof vkBridge;
+    vkBridge?: VKBridgeGlobal;
   }
 }
 
 const BEST_SCORE_STORAGE_KEY = 'neon_synthesis_best_score_v1';
-
-// Гарантируем доступ к vkBridge в глобальной области
-if (!window.vkBridge) {
-  window.vkBridge = vkBridge;
-}
 
 window.PlatformSDK = {
   isGameplayActive: false,
@@ -115,18 +117,22 @@ window.PlatformSDK = {
 
   /**
    * 1. Определение среды запуска:
-   * Проверяет наличие window.vkBridge и параметров запуска ВКонтакте в URL (vk_app_id).
+   * Проверяет наличие window.vkBridge и параметров запуска ВКонтакте в URL (vk_app_id, vk_platform или vk_user_id).
    */
   isVKEnvironment(): boolean {
     try {
+      const bridge = (window as any).vkBridge as VKBridgeGlobal | undefined;
+      if (!bridge || typeof bridge.send !== 'function') return false;
       const search = window.location.search || '';
       const hash = window.location.hash || '';
       const params = new URLSearchParams(search);
-      const hasVkAppId =
+      const hasVkParams =
         params.has('vk_app_id') ||
+        params.has('vk_user_id') ||
+        params.has('vk_platform') ||
         search.includes('vk_app_id=') ||
         hash.includes('vk_app_id=');
-      return Boolean(window.vkBridge && hasVkAppId);
+      return Boolean(hasVkParams);
     } catch (e) {
       return false;
     }
@@ -171,7 +177,7 @@ window.PlatformSDK = {
         const res = await window.vkBridge.send('VKWebAppStorageGet', {
           keys: [BEST_SCORE_STORAGE_KEY],
         });
-        const vkItem = res.keys?.find((k) => k.key === BEST_SCORE_STORAGE_KEY);
+        const vkItem = res?.keys?.find((k: { key: string; value: string }) => k.key === BEST_SCORE_STORAGE_KEY);
         const parsed = vkItem?.value ? parseInt(vkItem.value, 10) : 0;
         if (Number.isFinite(parsed) && parsed > best) {
           best = parsed;
@@ -1321,13 +1327,17 @@ export default function App() {
 
     // Подписка на сворачивание/разворачивание приложения внутри мобильного клиента ВКонтакте
     const onVKBridgeEvent = (e: { detail: { type: string } }) => {
-      if (e.detail.type === 'VKWebAppViewHide') {
+      if (e?.detail?.type === 'VKWebAppViewHide') {
         handlePause();
-      } else if (e.detail.type === 'VKWebAppViewRestore') {
+      } else if (e?.detail?.type === 'VKWebAppViewRestore') {
         handleResume();
       }
     };
-    vkBridge.subscribe(onVKBridgeEvent);
+    try {
+      if (window.vkBridge && typeof window.vkBridge.subscribe === 'function') {
+        window.vkBridge.subscribe(onVKBridgeEvent);
+      }
+    } catch (e) {}
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('blur', handlePause);
@@ -1337,7 +1347,11 @@ export default function App() {
     renderStaticPreviews(gameRef.current.nextOrbLevel, gameRef.current.unlockedMaxLevel);
 
     return () => {
-      vkBridge.unsubscribe(onVKBridgeEvent);
+      try {
+        if (window.vkBridge && typeof window.vkBridge.unsubscribe === 'function') {
+          window.vkBridge.unsubscribe(onVKBridgeEvent);
+        }
+      } catch (e) {}
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('blur', handlePause);
       window.removeEventListener('focus', handleResume);

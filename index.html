@@ -14,11 +14,9 @@
     <div id="root"></div>
     <script src="https://unpkg.com/@vkontakte/vk-bridge/dist/browser.min.js"></script>
     <script>
-      try {
-        if (window.vkBridge) {
-          window.vkBridge.send('VKWebAppInit').catch(function () {});
-        }
-      } catch (e) {}
+      if (window.vkBridge) {
+        window.vkBridge.send('VKWebAppInit').catch(function () {});
+      }
     </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

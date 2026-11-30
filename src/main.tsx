@@ -1,21 +1,18 @@
 import { createRoot } from 'react-dom/client';
-import vkBridge from '@vkontakte/vk-bridge';
 import App from './App.tsx';
 import './index.css';
 
-// Безопасная инициализация VK Bridge при запуске игры
+// Безопасная инициализация VK Bridge через глобальный объект window.vkBridge
 try {
-  const win = window as unknown as { vkBridge?: typeof vkBridge };
-  if (!win.vkBridge) {
-    win.vkBridge = vkBridge;
-  }
-  if (win.vkBridge) {
+  const win = window as any;
+  if (win.vkBridge && typeof win.vkBridge.send === 'function') {
     win.vkBridge.send('VKWebAppInit').catch(() => {});
   }
 } catch (e) {
-  // Безопасное игнорирование вне контейнера ВКонтакте
+  // Безопасное игнорирование вне ВКонтакте
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
+
 
 
