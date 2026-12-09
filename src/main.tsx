@@ -1,3 +1,4 @@
+import './vkInit';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
@@ -34,7 +35,7 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, Error
         <div
           style={{
             width: '100vw',
-            height: '100dvh',
+            height: '100vh',
             backgroundColor: '#070913',
             color: '#f8fafc',
             display: 'flex',
@@ -47,7 +48,7 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, Error
           }}
         >
           <h2 style={{ fontSize: '18px', fontWeight: 700, color: '#f43f5e', marginBottom: '8px' }}>
-            Game Initialization Error
+            Ошибка запуска игры
           </h2>
           <pre
             style={{

@@ -1,6 +1,6 @@
 {
   "name": "Неоновый Синтез — Физическое Слияние",
-  "description": "Динамичная HTML5-игра в жанре физического слияния с неоновыми космическими ядрами, 2D-физикой и поддержкой Playgama Bridge SDK.",
+  "description": "Динамичная HTML5-игра в жанре физического слияния (Suika Game) с неоновыми космическими ядрами, 2D-физикой, синтезатором Web Audio API и поддержкой PlatformSDK.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
