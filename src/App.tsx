@@ -43,7 +43,6 @@ const I18N: Record<LangCode, Record<string, string>> = {
     secondChanceUsed: 'Верхние 40% шаров уничтожены!',
     adSimInterstitial: 'Показ полноэкранной рекламы (PlatformSDK)...',
     adSimRewarded: 'Показ видео за вознаграждение (PlatformSDK)...',
-    adVkLoading: 'Запрос рекламы ВКонтакте...',
     adUnavailable: 'Реклама сейчас недоступна, попробуйте позже',
     soundOn: 'Звук Вкл',
     soundOff: 'Звук Выкл',
@@ -77,7 +76,6 @@ const I18N: Record<LangCode, Record<string, string>> = {
     secondChanceUsed: 'Top 40% of orbs cleared!',
     adSimInterstitial: 'Showing Interstitial Ad (PlatformSDK)...',
     adSimRewarded: 'Showing Rewarded Video (PlatformSDK)...',
-    adVkLoading: 'Loading VK Ad...',
     adUnavailable: 'Ad is currently unavailable, please try later',
     soundOn: 'Sound On',
     soundOff: 'Sound Off',
@@ -90,8 +88,6 @@ const I18N: Record<LangCode, Record<string, string>> = {
 export interface PlatformSDKInterface {
   isGameplayActive: boolean;
   isAdPending: boolean;
-  rewardedAdReady: boolean;
-  interstitialAdReady: boolean;
   onAudioPauseChange?: (paused: boolean) => void;
   onAdOverlayChange?: (message: string | null) => void;
   onToastMessage?: (message: string) => void;
@@ -136,8 +132,6 @@ function safeStorageSet(key: string, value: string): void {
 window.PlatformSDK = {
   isGameplayActive: false,
   isAdPending: false,
-  rewardedAdReady: false,
-  interstitialAdReady: false,
   onAudioPauseChange: undefined,
   onAdOverlayChange: undefined,
   onToastMessage: undefined,
@@ -149,6 +143,33 @@ window.PlatformSDK = {
    */
   isVKEnvironment(): boolean {
     try {
+      const w = window as unknown as {
+        AndroidBridge?: unknown;
+        ReactNativeWebView?: unknown;
+        webkit?: {
+          messageHandlers?: {
+            VKWebAppClose?: unknown;
+            VKWebAppShowNativeAds?: unknown;
+            VKWebAppInit?: unknown;
+          };
+        };
+      };
+      const isNativeWebView = Boolean(
+        w.AndroidBridge ||
+          w.ReactNativeWebView ||
+          w.webkit?.messageHandlers?.VKWebAppClose ||
+          w.webkit?.messageHandlers?.VKWebAppShowNativeAds ||
+          w.webkit?.messageHandlers?.VKWebAppInit ||
+          (bridge && typeof bridge.isWebView === 'function' && bridge.isWebView())
+      );
+      if (isNativeWebView) {
+        return true;
+      }
+
+      if (window.parent === window) {
+        return false;
+      }
+
       const searchParams = new URLSearchParams(window.location.search);
       if (
         searchParams.has('vk_app_id') ||
@@ -161,25 +182,6 @@ window.PlatformSDK = {
       if (/(?:^|[#&?])(vk_app_id|vk_platform|vk_user_id)=/.test(hash)) {
         return true;
       }
-      const w = window as unknown as {
-        AndroidBridge?: unknown;
-        ReactNativeWebView?: unknown;
-        webkit?: { messageHandlers?: { VKWebAppShowNativeAds?: unknown; VKWebAppInit?: unknown } };
-      };
-      if (
-        w.AndroidBridge ||
-        w.ReactNativeWebView ||
-        w.webkit?.messageHandlers?.VKWebAppShowNativeAds ||
-        w.webkit?.messageHandlers?.VKWebAppInit
-      ) {
-        return true;
-      }
-      if (bridge && typeof bridge.isWebView === 'function' && bridge.isWebView()) {
-        return true;
-      }
-      if (typeof document.referrer === 'string' && /(^|\.|\/)vk\.(com|ru|me)(\/|$)/i.test(document.referrer)) {
-        return true;
-      }
       return false;
     } catch {
       return false;
@@ -187,28 +189,14 @@ window.PlatformSDK = {
   },
 
   /**
-   * 3. Предзагрузка и проверка готовности рекламы за вознаграждение и межстраничной рекламы в фоне через VKWebAppCheckNativeAds.
+   * 3. Фоновая предзагрузка рекламы через VKWebAppCheckNativeAds (без блокировки показа).
    */
   preloadRewardedAds(): void {
     if (!this.isVKEnvironment()) return;
     try {
       if (bridge && typeof bridge.send === 'function') {
-        bridge
-          .send('VKWebAppCheckNativeAds', { ad_format: 'reward', use_waterfall: true })
-          .then((res: any) => {
-            this.rewardedAdReady = Boolean(res?.result);
-          })
-          .catch(() => {
-            this.rewardedAdReady = false;
-          });
-        bridge
-          .send('VKWebAppCheckNativeAds', { ad_format: 'interstitial', use_waterfall: true })
-          .then((res: any) => {
-            this.interstitialAdReady = Boolean(res?.result);
-          })
-          .catch(() => {
-            this.interstitialAdReady = false;
-          });
+        bridge.send('VKWebAppCheckNativeAds', { ad_format: 'reward', use_waterfall: true }).catch(() => {});
+        bridge.send('VKWebAppCheckNativeAds', { ad_format: 'interstitial' }).catch(() => {});
       }
     } catch {
       // Безопасное игнорирование ошибок предзагрузки
@@ -288,9 +276,17 @@ window.PlatformSDK = {
     this.gameplayStop();
     if (this.onAudioPauseChange) this.onAudioPauseChange(true);
 
+    let finished = false;
+    let safetyTimer: number | null = null;
+
     const finishInterstitial = () => {
+      if (finished) return;
+      finished = true;
+      if (safetyTimer !== null) {
+        window.clearTimeout(safetyTimer);
+        safetyTimer = null;
+      }
       this.isAdPending = false;
-      this.interstitialAdReady = false;
       if (this.onAdOverlayChange) this.onAdOverlayChange(null);
       if (this.onAudioPauseChange) this.onAudioPauseChange(false);
       if (onClose) onClose();
@@ -298,30 +294,19 @@ window.PlatformSDK = {
     };
 
     if (this.isVKEnvironment() && bridge && typeof bridge.send === 'function') {
-      if (this.onAdOverlayChange) this.onAdOverlayChange('vk_loading');
-      (async () => {
-        try {
-          if (!this.interstitialAdReady) {
-            try {
-              const checkRes: any = await Promise.race([
-                bridge.send('VKWebAppCheckNativeAds', { ad_format: 'interstitial', use_waterfall: true }),
-                new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
-              ]);
-              if (checkRes && checkRes.result === false) {
-                finishInterstitial();
-                return;
-              }
-            } catch {
-              // Пробуем показать напрямую, если проверка не поддерживается
-            }
-          }
-          await bridge.send('VKWebAppShowNativeAds', { ad_format: 'interstitial', use_waterfall: true });
-        } catch {
-          // Если полноэкранная реклама не показалась, продолжаем перезапуск игры
-        } finally {
-          finishInterstitial();
-        }
-      })();
+      safetyTimer = window.setTimeout(finishInterstitial, 10000);
+      try {
+        bridge
+          .send('VKWebAppShowNativeAds', { ad_format: 'interstitial' })
+          .then(() => {
+            finishInterstitial();
+          })
+          .catch(() => {
+            finishInterstitial();
+          });
+      } catch {
+        finishInterstitial();
+      }
       return;
     }
 
@@ -337,8 +322,7 @@ window.PlatformSDK = {
 
   /**
    * 2. Показ рекламы за вознаграждение (Rewarded Video) через VK Bridge для бустеров («Встряхнуть», «Бомба») и «Второго шанса».
-   * Обязательно проверяет готовность ролика через VKWebAppCheckNativeAds (если ещё не предзагружен),
-   * на время показа глушит звук и блокирует повторные нажатия.
+   * Запускает VKWebAppShowNativeAds напрямую, на время показа глушит звук и блокирует повторные нажатия.
    * Начисляет заряды ТОЛЬКО если VKWebAppShowNativeAds успешно вернул { result: true }.
    */
   showRewarded(onReward: () => void, onClose?: () => void): void {
@@ -347,9 +331,15 @@ window.PlatformSDK = {
     this.gameplayStop();
     if (this.onAudioPauseChange) this.onAudioPauseChange(true);
 
+    let settled = false;
+    let safetyTimer: number | null = null;
+
     const restoreAfterAd = () => {
+      if (safetyTimer !== null) {
+        window.clearTimeout(safetyTimer);
+        safetyTimer = null;
+      }
       this.isAdPending = false;
-      this.rewardedAdReady = false;
       if (this.onAdOverlayChange) this.onAdOverlayChange(null);
       if (this.onAudioPauseChange) this.onAudioPauseChange(false);
       this.gameplayStart();
@@ -364,46 +354,38 @@ window.PlatformSDK = {
       }
     };
 
-    if (this.isVKEnvironment() && bridge && typeof bridge.send === 'function') {
-      if (this.onAdOverlayChange) this.onAdOverlayChange('vk_loading');
-      (async () => {
-        try {
-          if (!this.rewardedAdReady) {
-            try {
-              const checkRes: any = await Promise.race([
-                bridge.send('VKWebAppCheckNativeAds', { ad_format: 'reward', use_waterfall: true }),
-                new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
-              ]);
-              if (checkRes && checkRes.result === false) {
-                restoreAfterAd();
-                notifyUnavailable();
-                if (onClose) onClose();
-                return;
-              }
-            } catch {
-              // Если CheckNativeAds вернул ошибку, всё равно пробуем VKWebAppShowNativeAds
-            }
-          }
+    const finishWithOutcome = (rewarded: boolean) => {
+      if (settled) return;
+      settled = true;
+      restoreAfterAd();
+      if (rewarded) {
+        onReward();
+      } else {
+        notifyUnavailable();
+      }
+      if (onClose) onClose();
+    };
 
-          const data: any = await bridge.send('VKWebAppShowNativeAds', {
+    if (this.isVKEnvironment() && bridge && typeof bridge.send === 'function') {
+      safetyTimer = window.setTimeout(() => {
+        finishWithOutcome(false);
+      }, 60000);
+      try {
+        bridge
+          .send('VKWebAppShowNativeAds', {
             ad_format: 'reward',
             use_waterfall: true,
+          })
+          .then((data: any) => {
+            const ok = Boolean(data && (data.result === true || data.result === 1));
+            finishWithOutcome(ok);
+          })
+          .catch(() => {
+            finishWithOutcome(false);
           });
-          restoreAfterAd();
-          if (data && (data.result === true || data.result === 1)) {
-            onReward();
-          } else {
-            notifyUnavailable();
-          }
-          if (onClose) onClose();
-        } catch {
-          // Если пользователь закрыл рекламу раньше времени, возникла ошибка или нет доступной рекламы:
-          // НЕ начисляем заряды, разблокируем интерфейс и показываем уведомление
-          restoreAfterAd();
-          notifyUnavailable();
-          if (onClose) onClose();
-        }
-      })();
+      } catch {
+        finishWithOutcome(false);
+      }
       return;
     }
 
@@ -2781,16 +2763,12 @@ export default function App() {
         </div>
       )}
 
-      {/* ИНДИКАТОР ЗАГРУЗКИ РЕКЛАМЫ ВК ИЛИ СИМУЛЯЦИИ ВНЕ ВК */}
+      {/* ИНДИКАТОР СИМУЛЯЦИИ РЕКЛАМЫ ВНЕ ВК */}
       {adOverlayType && (
         <div className="fixed inset-0 z-50 bg-slate-950/90 flex flex-col items-center justify-center p-4 text-center">
           <div className="w-12 h-12 rounded-full border-4 border-sky-400 border-t-transparent animate-spin mb-3" />
           <div className="text-sm font-bold text-sky-300">
-            {adOverlayType === 'vk_loading'
-              ? t.adVkLoading
-              : adOverlayType === 'rewarded'
-                ? t.adSimRewarded
-                : t.adSimInterstitial}
+            {adOverlayType === 'rewarded' ? t.adSimRewarded : t.adSimInterstitial}
           </div>
         </div>
       )}
