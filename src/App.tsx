@@ -36,6 +36,8 @@ const I18N: Record<LangCode, Record<string, string>> = {
     combo: 'КОМБО',
     supernova: 'СВЕРХНОВАЯ!',
     shakeUsed: 'Гравитационный импульс!',
+    shakeGranted: '+5 Встряхиваний!',
+    bombGranted: '+2 Бомбы!',
     secondChanceUsed: 'Верхние 40% шаров уничтожены!',
     adSimInterstitial: 'Показ полноэкранной рекламы (PlatformSDK)...',
     adSimRewarded: 'Показ видео за вознаграждение (PlatformSDK)...',
@@ -66,6 +68,8 @@ const I18N: Record<LangCode, Record<string, string>> = {
     combo: 'COMBO',
     supernova: 'SUPERNOVA!',
     shakeUsed: 'Gravitational Pulse!',
+    shakeGranted: '+5 Shakes!',
+    bombGranted: '+2 Bombs!',
     secondChanceUsed: 'Top 40% of orbs cleared!',
     adSimInterstitial: 'Showing Interstitial Ad (PlatformSDK)...',
     adSimRewarded: 'Showing Rewarded Video (PlatformSDK)...',
@@ -1164,6 +1168,8 @@ export default function App() {
   const [nextOrbLevel, setNextOrbLevel] = useState<number>(0);
   const [unlockedMaxLevel, setUnlockedMaxLevel] = useState<number>(2);
   const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [shakeCharges, setShakeCharges] = useState<number>(0);
+  const [bombCharges, setBombCharges] = useState<number>(0);
   const [isBombMode, setIsBombMode] = useState<boolean>(false);
   const [isGameOver, setIsGameOver] = useState<boolean>(false);
   const [adOverlayType, setAdOverlayType] = useState<string | null>(null);
@@ -1197,6 +1203,8 @@ export default function App() {
     score: number;
     bestScore: number;
     unlockedMaxLevel: number;
+    shakeCharges: number;
+    bombCharges: number;
     isBombMode: boolean;
     hoveredOrbId: number | null;
     isGameOver: boolean;
@@ -1226,6 +1234,8 @@ export default function App() {
     score: 0,
     bestScore: window.PlatformSDK.loadBestScore(),
     unlockedMaxLevel: 2,
+    shakeCharges: 0,
+    bombCharges: 0,
     isBombMode: false,
     hoveredOrbId: null,
     isGameOver: false,
@@ -1456,13 +1466,10 @@ export default function App() {
     g.aimX = Math.max(newRadius + 6, Math.min(JAR_WIDTH - newRadius - 6, g.aimX));
   }, []);
 
-  // Бустер 1: «Встряхнуть» (Shake) за рекламу
-  const handleBoosterShake = useCallback(() => {
-    const g = gameRef.current;
-    if (g.isGameOver || g.orbs.length === 0) return;
-    soundEngine.unlock();
-
-    window.PlatformSDK.showRewarded(() => {
+  // Применение импульса встряхивания стакана
+  const applyShakePulse = useCallback(
+    (bannerText: string) => {
+      const g = gameRef.current;
       soundEngine.playShake();
       g.shakeIntensity = 14;
       g.orbs.forEach((orb) => {
@@ -1474,20 +1481,47 @@ export default function App() {
         x: JAR_WIDTH / 2,
         y: JAR_HEIGHT * 0.45,
         vy: -55,
-        text: I18N[lang].shakeUsed,
+        text: bannerText,
         color: '#2DD4BF',
         alpha: 1,
         scale: 1.1,
         life: 0,
         maxLife: 1.1,
       });
-    });
-  }, [lang]);
+    },
+    []
+  );
 
-  // Бустер 2: «Бомба» (Destroy) за рекламу
-  const handleBoosterBomb = useCallback(() => {
+  // Бустер 1: «Встряхнуть» (5 зарядов за 1 просмотр рекламы; пока заряды > 0, реклама не запускается)
+  const handleBoosterShake = useCallback(() => {
     const g = gameRef.current;
     if (g.isGameOver || g.orbs.length === 0) return;
+    soundEngine.unlock();
+
+    if (g.shakeCharges > 0) {
+      const nextCharges = g.shakeCharges - 1;
+      g.shakeCharges = nextCharges;
+      setShakeCharges(nextCharges);
+      applyShakePulse(I18N[lang].shakeUsed);
+      return;
+    }
+
+    window.PlatformSDK.showRewarded(() => {
+      if (g.orbs.length > 0) {
+        g.shakeCharges = 4;
+        setShakeCharges(4);
+        applyShakePulse(I18N[lang].shakeGranted);
+      } else {
+        g.shakeCharges = 5;
+        setShakeCharges(5);
+      }
+    });
+  }, [applyShakePulse, lang]);
+
+  // Бустер 2: «Бомба» (2 заряда за 1 просмотр рекламы; пока заряды > 0, реклама не запускается)
+  const handleBoosterBomb = useCallback(() => {
+    const g = gameRef.current;
+    if (g.isGameOver) return;
     soundEngine.unlock();
 
     if (g.isBombMode) {
@@ -1496,11 +1530,32 @@ export default function App() {
       return;
     }
 
-    window.PlatformSDK.showRewarded(() => {
+    if (g.orbs.length === 0) return;
+
+    if (g.bombCharges > 0) {
       g.isBombMode = true;
       setIsBombMode(true);
+      return;
+    }
+
+    window.PlatformSDK.showRewarded(() => {
+      g.bombCharges = 2;
+      setBombCharges(2);
+      g.isBombMode = true;
+      setIsBombMode(true);
+      g.floatingTexts.push({
+        x: JAR_WIDTH / 2,
+        y: JAR_HEIGHT * 0.4,
+        vy: -55,
+        text: I18N[lang].bombGranted,
+        color: '#FB7185',
+        alpha: 1,
+        scale: 1.12,
+        life: 0,
+        maxLife: 1.15,
+      });
     });
-  }, []);
+  }, [lang]);
 
   // «Второй шанс (За рекламу)» на экране Game Over — удаляет 40% самых верхних шаров и продолжает игру
   const handleSecondChance = useCallback(() => {
@@ -1625,8 +1680,11 @@ export default function App() {
           soundEngine.playBomb();
           g.shakeIntensity = 11;
           g.orbs = g.orbs.filter((o) => o.id !== targetOrb!.id);
+          const nextBombCharges = Math.max(0, g.bombCharges - 1);
+          g.bombCharges = nextBombCharges;
           g.isBombMode = false;
           g.hoveredOrbId = null;
+          setBombCharges(nextBombCharges);
           setIsBombMode(false);
           setOrbCount(g.orbs.length);
         }
@@ -2482,43 +2540,49 @@ export default function App() {
           </div>
         </div>
 
-        {/* 2 крупные аккуратные кнопки бустеров со значком видео/рекламы */}
+        {/* 2 крупные аккуратные кнопки бустеров со счётчиком зарядов или значком рекламы */}
         <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
-          {/* Бустер 1: «Встряхнуть» (Shake) */}
+          {/* Бустер 1: «Встряхнуть» (5 зарядов за рекламу) */}
           <button
             type="button"
             onClick={handleBoosterShake}
             disabled={orbCount === 0}
-            className="h-12 sm:h-13 px-3.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-45 disabled:pointer-events-none border border-emerald-300/40 text-white font-bold flex items-center justify-between shadow-md transition-transform active:scale-95 cursor-pointer"
+            className="h-12 sm:h-13 px-3 sm:px-3.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-45 disabled:pointer-events-none border border-emerald-300/40 text-white font-bold flex items-center justify-between gap-1.5 shadow-md transition-transform active:scale-95 cursor-pointer"
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
               <svg className="w-5 h-5 shrink-0 text-emerald-100" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M2 12h4l3-8 4 16 3-8h6" />
               </svg>
               <span className="text-sm sm:text-base truncate whitespace-nowrap">{t.shakeBtn}</span>
             </div>
 
-            {/* Значок видео/рекламы */}
-            <span className="flex items-center gap-1 bg-black/30 px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-100 whitespace-nowrap shrink-0">
-              <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M4 5a2 2 0 00-2 2v10a2 2 0 002 2h11a2 2 0 002-2v-3.5l4 3v-9l-4 3V7a2 2 0 00-2-2H4z" />
-              </svg>
-              <span>{t.adBadge}</span>
-            </span>
+            {shakeCharges > 0 ? (
+              <span className="flex items-center justify-center bg-emerald-950/60 border border-emerald-200/40 px-2.5 py-1 rounded-lg text-xs font-extrabold text-emerald-100 tabular-nums whitespace-nowrap shrink-0">
+                ×{shakeCharges}
+              </span>
+            ) : (
+              <span className="flex items-center gap-1 bg-black/30 px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-100 whitespace-nowrap shrink-0">
+                <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M4 5a2 2 0 00-2 2v10a2 2 0 002 2h11a2 2 0 002-2v-3.5l4 3v-9l-4 3V7a2 2 0 00-2-2H4z" />
+                </svg>
+                <span className="tabular-nums">+5</span>
+                <span className="hidden min-[400px]:inline">· {t.adBadge}</span>
+              </span>
+            )}
           </button>
 
-          {/* Бустер 2: «Бомба» (Destroy) */}
+          {/* Бустер 2: «Бомба» (2 заряда за рекламу) */}
           <button
             type="button"
             onClick={handleBoosterBomb}
-            disabled={orbCount === 0}
-            className={`h-12 sm:h-13 px-3.5 rounded-xl border text-white font-bold flex items-center justify-between shadow-md transition-transform active:scale-95 disabled:opacity-45 disabled:pointer-events-none cursor-pointer ${
+            disabled={orbCount === 0 && !isBombMode}
+            className={`h-12 sm:h-13 px-3 sm:px-3.5 rounded-xl border text-white font-bold flex items-center justify-between gap-1.5 shadow-md transition-transform active:scale-95 disabled:opacity-45 disabled:pointer-events-none cursor-pointer ${
               isBombMode
                 ? 'bg-rose-600 border-rose-200 ring-2 ring-rose-400'
                 : 'bg-gradient-to-r from-amber-600 to-rose-600 hover:from-amber-500 hover:to-rose-500 border-amber-300/40'
             }`}
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
               <svg className="w-5 h-5 shrink-0 text-amber-100" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                 <circle cx="11" cy="13" r="7" />
                 <path strokeLinecap="round" strokeLinejoin="round" d="M16 8l3-3m0 0l2 1m-2-1l-1-2" />
@@ -2526,13 +2590,19 @@ export default function App() {
               <span className="text-sm sm:text-base truncate whitespace-nowrap">{t.bombBtn}</span>
             </div>
 
-            {/* Значок видео/рекламы */}
-            <span className="flex items-center gap-1 bg-black/30 px-2 py-1 rounded-lg text-[11px] font-semibold text-amber-100 whitespace-nowrap shrink-0">
-              <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M4 5a2 2 0 00-2 2v10a2 2 0 002 2h11a2 2 0 002-2v-3.5l4 3v-9l-4 3V7a2 2 0 00-2-2H4z" />
-              </svg>
-              <span>{t.adBadge}</span>
-            </span>
+            {bombCharges > 0 ? (
+              <span className="flex items-center justify-center bg-rose-950/60 border border-amber-200/40 px-2.5 py-1 rounded-lg text-xs font-extrabold text-amber-100 tabular-nums whitespace-nowrap shrink-0">
+                ×{bombCharges}
+              </span>
+            ) : (
+              <span className="flex items-center gap-1 bg-black/30 px-2 py-1 rounded-lg text-[11px] font-semibold text-amber-100 whitespace-nowrap shrink-0">
+                <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M4 5a2 2 0 00-2 2v10a2 2 0 002 2h11a2 2 0 002-2v-3.5l4 3v-9l-4 3V7a2 2 0 00-2-2H4z" />
+                </svg>
+                <span className="tabular-nums">+2</span>
+                <span className="hidden min-[400px]:inline">· {t.adBadge}</span>
+              </span>
+            )}
           </button>
         </div>
       </footer>

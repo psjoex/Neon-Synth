@@ -1,33 +1,17 @@
 <!doctype html>
 <html lang="ru">
   <head>
-    <script>
-      (function () {
-        try {
-          if (window.parent && window.parent !== window) {
-            window.parent.postMessage({ handler: 'VKWebAppInit', params: {}, type: 'vk-connect' }, '*');
-          }
-          if (window.AndroidBridge && typeof window.AndroidBridge.VKWebAppInit === 'function') {
-            window.AndroidBridge.VKWebAppInit('{}');
-          }
-          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.VKWebAppInit) {
-            window.webkit.messageHandlers.VKWebAppInit.postMessage({});
-          }
-        } catch (e) {}
-      })();
-    </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>Неоновый Синтез — Физическое Слияние</title>
-    <meta name="description" content="Динамичная HTML5-игра в жанре физического слияния (Suika Game) с неоновыми космическими ядрами, 2D-физикой, синтезатором Web Audio API и поддержкой PlatformSDK." />
+    <meta name="description" content="Динамичная HTML5-игра в жанре физического слияния с неоновыми космическими ядрами, 2D-физикой и поддержкой Playgama Bridge SDK." />
     <meta property="og:title" content="Неоновый Синтез — Физическое Слияние" />
-    <meta property="og:description" content="Динамичная HTML5-игра в жанре физического слияния (Suika Game) с неоновыми космическими ядрами, 2D-физикой, синтезатором Web Audio API и поддержкой PlatformSDK." />
+    <meta property="og:description" content="Динамичная HTML5-игра в жанре физического слияния с неоновыми космическими ядрами, 2D-физикой и поддержкой Playgama Bridge SDK." />
     <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary_large_image" />
+    <script src="https://bridge.playgama.com/v2/stable/playgama-bridge.js"></script>
   </head>
   <body oncontextmenu="return false;" onselectstart="return false;" ondragstart="return false;">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

@@ -1,0 +1,17 @@
+{
+  "gameId": "",
+  "advPlatform": "playgama",
+  "platforms": {},
+  "payments": {
+    "items": []
+  },
+  "leaderboards": {
+    "list": []
+  },
+  "social": {
+    "shares": {},
+    "invites": {},
+    "posts": {}
+  },
+  "notifications": {}
+}
