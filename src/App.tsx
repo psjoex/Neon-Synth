@@ -4,7 +4,9 @@
  */
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { bridge } from './vkInit';
+import vkBridge from '@vkontakte/vk-bridge';
+
+const bridge = (vkBridge as any)?.default || vkBridge;
 
 // ============================================================================
 // 1. СЛОВАРЬ ЛОКАЛИЗАЦИИ (RU / EN) — В САМОМ ВЕРХУ КОДА
