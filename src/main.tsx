@@ -4,17 +4,13 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
-// Безопасное получение экземпляра VK Bridge и немедленная отправка VKWebAppInit до рендера React
-const vkBridgeInstance = (vkBridge as any)?.default || vkBridge;
+const vkBridgeInstance = (vkBridge as { default?: typeof vkBridge })?.default || vkBridge;
 try {
   if (vkBridgeInstance && typeof vkBridgeInstance.send === 'function') {
-    vkBridgeInstance
-      .send('VKWebAppInit')
-      .then(() => console.log('[VK] Init OK'))
-      .catch((e: any) => console.warn('[VK] Init ERR', e));
+    vkBridgeInstance.send('VKWebAppInit').catch(() => {});
   }
-} catch (e) {
-  console.warn('[VK] Init Exception', e);
+} catch {
+  // Outside VK runtime
 }
 
 interface ErrorBoundaryState {

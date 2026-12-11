@@ -1,908 +1,22 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import emblemCrestUrl from './assets/images/crest.jpg';
+import { drawFacetedGem, GEM_TIERS } from './gems';
+import { soundEngine } from './soundEngine';
+import { GameMode, LangCode, SavedProfile, vkPlatform } from './vkPlatform';
 
-import React, { useEffect, useRef, useState, useCallback } from 'react';
-import vkBridge from '@vkontakte/vk-bridge';
+type GameScreenState = 'TITLE' | 'PLAYING' | 'PAUSED' | 'GAME_OVER' | 'VICTORY';
 
-const bridge = (vkBridge as any)?.default || vkBridge;
-
-// ============================================================================
-// 1. СЛОВАРЬ ЛОКАЛИЗАЦИИ (RU / EN) — В САМОМ ВЕРХУ КОДА
-// ============================================================================
-type LangCode = 'RU' | 'EN';
-
-const I18N: Record<LangCode, Record<string, string>> = {
-  RU: {
-    title: 'Неоновый Синтез',
-    score: 'СЧЁТ',
-    best: 'РЕКОРД',
-    next: 'СЛЕД.',
-    evolution: 'ШКАЛА ЭВОЛЮЦИИ (1–11)',
-    tutorialHint: 'Удерживайте и двигайте, отпустите для сброса',
-    shakeBtn: 'Встряхнуть',
-    bombBtn: 'Бомба',
-    adBadge: 'Реклама',
-    bombAimingBanner: 'Нажмите на любой шар в стакане, чтобы взорвать его',
-    cancelBtn: 'Отмена',
-    dangerWarning: 'ОПАСНОСТЬ ПЕРЕПОЛНЕНИЯ',
-    gameOverTitle: 'Стакан переполнен!',
-    gameOverSubtitle: 'Космические ядра вышли за предел стакана',
-    finalScore: 'Ваш результат',
-    bestScore: 'Лучший рекорд',
-    newRecord: 'НОВЫЙ РЕКОРД!',
-    secondChanceBtn: 'Второй шанс (За рекламу)',
-    secondChanceSub: 'Удалит 40% верхних шаров и продолжит игру',
-    restartBtn: 'Заново',
-    combo: 'КОМБО',
-    supernova: 'СВЕРХНОВАЯ!',
-    shakeUsed: 'Гравитационный импульс!',
-    shakeGranted: '+5 Встряхиваний!',
-    bombGranted: '+2 Бомбы!',
-    secondChanceUsed: 'Верхние 40% шаров уничтожены!',
-    adSimInterstitial: 'Показ полноэкранной рекламы (PlatformSDK)...',
-    adSimRewarded: 'Показ видео за вознаграждение (PlatformSDK)...',
-    adUnavailable: 'Реклама сейчас недоступна, попробуйте позже',
-    soundOn: 'Звук Вкл',
-    soundOff: 'Звук Выкл',
-  },
-  EN: {
-    title: 'Neon Synthesis',
-    score: 'SCORE',
-    best: 'BEST',
-    next: 'NEXT',
-    evolution: 'EVOLUTION SCALE (1–11)',
-    tutorialHint: 'Hold & drag to aim, release to drop',
-    shakeBtn: 'Shake',
-    bombBtn: 'Bomb',
-    adBadge: 'Watch Ad',
-    bombAimingBanner: 'Tap any orb inside the jar to destroy it',
-    cancelBtn: 'Cancel',
-    dangerWarning: 'OVERFLOW WARNING',
-    gameOverTitle: 'Container Overflow!',
-    gameOverSubtitle: 'Cosmic cores breached the containment line',
-    finalScore: 'Final Score',
-    bestScore: 'Best Score',
-    newRecord: 'NEW RECORD!',
-    secondChanceBtn: 'Second Chance (Watch Ad)',
-    secondChanceSub: 'Destroys top 40% of orbs and resumes play',
-    restartBtn: 'Play Again',
-    combo: 'COMBO',
-    supernova: 'SUPERNOVA!',
-    shakeUsed: 'Gravitational Pulse!',
-    shakeGranted: '+5 Shakes!',
-    bombGranted: '+2 Bombs!',
-    secondChanceUsed: 'Top 40% of orbs cleared!',
-    adSimInterstitial: 'Showing Interstitial Ad (PlatformSDK)...',
-    adSimRewarded: 'Showing Rewarded Video (PlatformSDK)...',
-    adUnavailable: 'Ad is currently unavailable, please try later',
-    soundOn: 'Sound On',
-    soundOff: 'Sound Off',
-  },
-};
-
-// ============================================================================
-// 2. ЕДИНЫЙ ОБЪЕКТ window.PlatformSDK ДЛЯ БЫСТРОЙ ВСТАВКИ РЕКЛАМЫ (ЯНДЕКС / ВК / ОК)
-// ============================================================================
-export interface PlatformSDKInterface {
-  isGameplayActive: boolean;
-  isAdPending: boolean;
-  onAudioPauseChange?: (paused: boolean) => void;
-  onAdOverlayChange?: (message: string | null) => void;
-  onToastMessage?: (message: string) => void;
-  isVKEnvironment: () => boolean;
-  preloadRewardedAds: () => void;
-  init: () => Promise<number>;
-  gameplayStart: () => void;
-  gameplayStop: () => void;
-  showInterstitial: (onClose?: () => void) => void;
-  showRewarded: (onReward: () => void, onClose?: () => void) => void;
-  saveBestScore: (score: number) => void;
-  loadBestScore: () => number;
+interface CraftingOrder {
+  id: number;
+  kind: 'merge_tier' | 'combo_chain';
+  targetLevel: number;
+  targetCount: number;
+  progress: number;
+  bonusPoints: number;
+  surgeGain: number;
 }
 
-declare global {
-  interface Window {
-    PlatformSDK: PlatformSDKInterface;
-  }
-}
-
-const BEST_SCORE_STORAGE_KEY = 'neon_synthesis_best_score_v1';
-
-// Резервное хранение в оперативной памяти на случай, если браузер блокирует localStorage в стороннем iframe ВК (SecurityError)
-let memoryBestScore = 0;
-
-function safeStorageGet(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function safeStorageSet(key: string, value: string): void {
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    // Безопасное игнорирование SecurityError в стороннем iframe
-  }
-}
-
-window.PlatformSDK = {
-  isGameplayActive: false,
-  isAdPending: false,
-  onAudioPauseChange: undefined,
-  onAdOverlayChange: undefined,
-  onToastMessage: undefined,
-
-  /**
-   * 1. Определение среды запуска:
-   * Надёжно определяет запуск внутри ВКонтакте (iframe ПК/мобильной версии и Android/iOS WebView)
-   * без обращения к window.top.location (чтобы исключить CORS SecurityError).
-   */
-  isVKEnvironment(): boolean {
-    try {
-      const w = window as unknown as {
-        AndroidBridge?: unknown;
-        ReactNativeWebView?: unknown;
-        webkit?: {
-          messageHandlers?: {
-            VKWebAppClose?: unknown;
-            VKWebAppShowNativeAds?: unknown;
-            VKWebAppInit?: unknown;
-          };
-        };
-      };
-      const isNativeWebView = Boolean(
-        w.AndroidBridge ||
-          w.ReactNativeWebView ||
-          w.webkit?.messageHandlers?.VKWebAppClose ||
-          w.webkit?.messageHandlers?.VKWebAppShowNativeAds ||
-          w.webkit?.messageHandlers?.VKWebAppInit ||
-          (bridge && typeof bridge.isWebView === 'function' && bridge.isWebView())
-      );
-      if (isNativeWebView) {
-        return true;
-      }
-
-      if (window.parent === window) {
-        return false;
-      }
-
-      const searchParams = new URLSearchParams(window.location.search);
-      if (
-        searchParams.has('vk_app_id') ||
-        searchParams.has('vk_platform') ||
-        searchParams.has('vk_user_id')
-      ) {
-        return true;
-      }
-      const hash = window.location.hash || '';
-      if (/(?:^|[#&?])(vk_app_id|vk_platform|vk_user_id)=/.test(hash)) {
-        return true;
-      }
-      return false;
-    } catch {
-      return false;
-    }
-  },
-
-  /**
-   * 3. Фоновая предзагрузка рекламы через VKWebAppCheckNativeAds (без блокировки показа).
-   */
-  preloadRewardedAds(): void {
-    if (!this.isVKEnvironment()) return;
-    try {
-      if (bridge && typeof bridge.send === 'function') {
-        bridge.send('VKWebAppCheckNativeAds', { ad_format: 'reward', use_waterfall: true }).catch(() => {});
-        bridge.send('VKWebAppCheckNativeAds', { ad_format: 'interstitial' }).catch(() => {});
-      }
-    } catch {
-      // Безопасное игнорирование ошибок предзагрузки
-    }
-  },
-
-  /**
-   * Инициализация SDK платформы (VK Bridge), предзагрузка рекламы и загрузка рекорда.
-   * Вызовы VK Bridge выполняются без блокировки запуска игры.
-   */
-  async init(): Promise<number> {
-    try {
-      if (bridge && typeof bridge.send === 'function') {
-        bridge.send('VKWebAppInit').catch(() => {});
-      }
-    } catch {
-      // Безопасное игнорирование ошибок вне ВКонтакте
-    }
-
-    // Предзагружаем рекламный ролик заранее при старте игры
-    try {
-      this.preloadRewardedAds();
-    } catch {}
-
-    let best = this.loadBestScore();
-
-    // Подгружаем рекорд из облачного хранилища VK Storage в фоне, не блокируя старт игры
-    if (this.isVKEnvironment() && bridge && typeof bridge.send === 'function') {
-      try {
-        const res = await Promise.race([
-          bridge.send('VKWebAppStorageGet', {
-            keys: [BEST_SCORE_STORAGE_KEY],
-          }),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
-        ]);
-        const vkItem = res?.keys?.find((k: { key: string; value: string }) => k.key === BEST_SCORE_STORAGE_KEY);
-        const parsed = vkItem?.value ? parseInt(vkItem.value, 10) : 0;
-        if (Number.isFinite(parsed) && parsed > best) {
-          best = parsed;
-          memoryBestScore = best;
-          safeStorageSet(BEST_SCORE_STORAGE_KEY, String(best));
-        }
-      } catch {
-        // Если VK Storage недоступен — используем локальный/in-memory рекорд
-      }
-    }
-
-    return best;
-  },
-
-  /**
-   * Сигнал платформе о начале или возобновлении активного геймплея.
-   * Вызывается при старте игры, выходе из паузы и закрытии рекламы.
-   */
-  gameplayStart(): void {
-    if (this.isGameplayActive) return;
-    this.isGameplayActive = true;
-  },
-
-  /**
-   * Сигнал платформе об остановке геймплея.
-   * Вызывается при паузе, сворачивании вкладки, открытии рекламы и на экране Game Over.
-   */
-  gameplayStop(): void {
-    if (!this.isGameplayActive) return;
-    this.isGameplayActive = false;
-  },
-
-  /**
-   * Показ полноэкранной рекламы (Interstitial) через VK Bridge при нажатии «Заново».
-   * На время показа автоматически останавливает геймплей и глушит весь звук,
-   * а после закрытия рекламы вызывает onClose().
-   */
-  showInterstitial(onClose?: () => void): void {
-    if (this.isAdPending) return;
-    this.isAdPending = true;
-    this.gameplayStop();
-    if (this.onAudioPauseChange) this.onAudioPauseChange(true);
-
-    let finished = false;
-    let safetyTimer: number | null = null;
-
-    const finishInterstitial = () => {
-      if (finished) return;
-      finished = true;
-      if (safetyTimer !== null) {
-        window.clearTimeout(safetyTimer);
-        safetyTimer = null;
-      }
-      this.isAdPending = false;
-      if (this.onAdOverlayChange) this.onAdOverlayChange(null);
-      if (this.onAudioPauseChange) this.onAudioPauseChange(false);
-      if (onClose) onClose();
-      this.preloadRewardedAds();
-    };
-
-    if (this.isVKEnvironment() && bridge && typeof bridge.send === 'function') {
-      safetyTimer = window.setTimeout(finishInterstitial, 10000);
-      try {
-        bridge
-          .send('VKWebAppShowNativeAds', { ad_format: 'interstitial' })
-          .then(() => {
-            finishInterstitial();
-          })
-          .catch(() => {
-            finishInterstitial();
-          });
-      } catch {
-        finishInterstitial();
-      }
-      return;
-    }
-
-    // Локальная симуляция рекламной паузы (450 мс) вне ВКонтакте
-    if (this.onAdOverlayChange) this.onAdOverlayChange('interstitial');
-    setTimeout(() => {
-      this.isAdPending = false;
-      if (this.onAdOverlayChange) this.onAdOverlayChange(null);
-      if (this.onAudioPauseChange) this.onAudioPauseChange(false);
-      if (onClose) onClose();
-    }, 450);
-  },
-
-  /**
-   * 2. Показ рекламы за вознаграждение (Rewarded Video) через VK Bridge для бустеров («Встряхнуть», «Бомба») и «Второго шанса».
-   * Запускает VKWebAppShowNativeAds напрямую, на время показа глушит звук и блокирует повторные нажатия.
-   * Начисляет заряды ТОЛЬКО если VKWebAppShowNativeAds успешно вернул { result: true }.
-   */
-  showRewarded(onReward: () => void, onClose?: () => void): void {
-    if (this.isAdPending) return;
-    this.isAdPending = true;
-    this.gameplayStop();
-    if (this.onAudioPauseChange) this.onAudioPauseChange(true);
-
-    let settled = false;
-    let safetyTimer: number | null = null;
-
-    const restoreAfterAd = () => {
-      if (safetyTimer !== null) {
-        window.clearTimeout(safetyTimer);
-        safetyTimer = null;
-      }
-      this.isAdPending = false;
-      if (this.onAdOverlayChange) this.onAdOverlayChange(null);
-      if (this.onAudioPauseChange) this.onAudioPauseChange(false);
-      this.gameplayStart();
-      // В фоне предзагружаем следующий рекламный ролик
-      this.preloadRewardedAds();
-    };
-
-    const notifyUnavailable = () => {
-      if (this.onToastMessage) {
-        const isEn = document.documentElement.lang === 'en';
-        this.onToastMessage(isEn ? I18N.EN.adUnavailable : I18N.RU.adUnavailable);
-      }
-    };
-
-    const finishWithOutcome = (rewarded: boolean) => {
-      if (settled) return;
-      settled = true;
-      restoreAfterAd();
-      if (rewarded) {
-        onReward();
-      } else {
-        notifyUnavailable();
-      }
-      if (onClose) onClose();
-    };
-
-    if (this.isVKEnvironment() && bridge && typeof bridge.send === 'function') {
-      safetyTimer = window.setTimeout(() => {
-        finishWithOutcome(false);
-      }, 60000);
-      try {
-        bridge
-          .send('VKWebAppShowNativeAds', {
-            ad_format: 'reward',
-            use_waterfall: true,
-          })
-          .then((data: any) => {
-            const ok = Boolean(data && (data.result === true || data.result === 1));
-            finishWithOutcome(ok);
-          })
-          .catch(() => {
-            finishWithOutcome(false);
-          });
-      } catch {
-        finishWithOutcome(false);
-      }
-      return;
-    }
-
-    // Если игра открыта вне ВК (напрямую в браузере) — симуляция с индикатором загрузки и выдачей бонуса для тестирования
-    if (this.onAdOverlayChange) this.onAdOverlayChange('rewarded');
-    setTimeout(() => {
-      this.isAdPending = false;
-      if (this.onAdOverlayChange) this.onAdOverlayChange(null);
-      if (this.onAudioPauseChange) this.onAudioPauseChange(false);
-      this.gameplayStart();
-      onReward();
-      if (onClose) onClose();
-    }, 600);
-  },
-
-  /**
-   * Сохранение лучшего рекорда игрока (в памяти, localStorage и VK Storage).
-   */
-  saveBestScore(score: number): void {
-    const cleanScore = Math.floor(score);
-    const currentBest = this.loadBestScore();
-    if (cleanScore > currentBest) {
-      memoryBestScore = cleanScore;
-      safeStorageSet(BEST_SCORE_STORAGE_KEY, String(cleanScore));
-      if (this.isVKEnvironment() && bridge && typeof bridge.send === 'function') {
-        try {
-          bridge
-            .send('VKWebAppStorageSet', {
-              key: BEST_SCORE_STORAGE_KEY,
-              value: String(cleanScore),
-            })
-            .catch(() => {});
-        } catch {}
-      }
-    }
-  },
-
-  /**
-   * Загрузка лучшего рекорда игрока из безопасного хелпера localStorage или оперативной памяти.
-   */
-  loadBestScore(): number {
-    const raw = safeStorageGet(BEST_SCORE_STORAGE_KEY);
-    const parsed = raw ? parseInt(raw, 10) : 0;
-    const validStorageScore = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-    if (validStorageScore > memoryBestScore) {
-      memoryBestScore = validStorageScore;
-    }
-    return memoryBestScore;
-  },
-};
-
-// ============================================================================
-// 3. ПРОЦЕДУРНЫЙ ЗВУКОВОЙ ДВИЖОК НА WEB AUDIO API (БЕЗ ВНЕШНИХ ФАЙЛОВ)
-// ============================================================================
-class ProceduralSoundEngine {
-  private ctx: AudioContext | null = null;
-  private userMuted: boolean = false;
-  private systemPaused: boolean = false;
-
-  private getContext(): AudioContext | null {
-    if (this.userMuted || this.systemPaused) return null;
-    if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
-        this.ctx = new AudioCtx();
-      }
-    }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
-    }
-    return this.ctx;
-  }
-
-  public unlock(): void {
-    if (this.userMuted || this.systemPaused) return;
-    const ctx = this.getContext();
-    if (ctx && ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
-    }
-  }
-
-  public setUserMuted(muted: boolean): void {
-    this.userMuted = muted;
-    this.syncContextState();
-  }
-
-  public isUserMuted(): boolean {
-    return this.userMuted;
-  }
-
-  public setSystemPaused(paused: boolean): void {
-    this.systemPaused = paused;
-    this.syncContextState();
-  }
-
-  private syncContextState(): void {
-    if (!this.ctx) return;
-    if (this.userMuted || this.systemPaused) {
-      if (this.ctx.state === 'running') {
-        this.ctx.suspend().catch(() => {});
-      }
-    } else {
-      if (this.ctx.state === 'suspended') {
-        this.ctx.resume().catch(() => {});
-      }
-    }
-  }
-
-  /** Мягкий приятный звук сброса шара */
-  public playDrop(): void {
-    const ctx = this.getContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(340, now);
-    osc.frequency.exponentialRampToValueAtTime(145, now + 0.13);
-
-    gain.gain.setValueAtTime(0.16, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.14);
-  }
-
-  /** Тихий упругий стук при сильном соударении */
-  public playBounce(strength: number): void {
-    const ctx = this.getContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const vol = Math.min(0.07, Math.max(0.01, strength * 0.04));
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(130 + strength * 40, now);
-    osc.frequency.exponentialRampToValueAtTime(75, now + 0.05);
-
-    gain.gain.setValueAtTime(vol, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.055);
-  }
-
-  /** Мелодичный звон слияния (высота тона растёт с уровнем шара и комбо) */
-  public playMerge(level: number, combo: number): void {
-    const ctx = this.getContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-
-    // Пентатоническая шкала частот от C4 до E6 для 11 уровней
-    const scaleFreqs = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
-    const baseFreq = scaleFreqs[Math.min(scaleFreqs.length - 1, Math.max(0, level))];
-    const comboMult = Math.pow(1.045, Math.min(8, Math.max(0, combo - 1)));
-    const freq1 = baseFreq * comboMult;
-    const freq2 = freq1 * 1.498; // Квинта для космического созвучия
-
-    // Основной тон
-    const osc1 = ctx.createOscillator();
-    const gain1 = ctx.createGain();
-    osc1.type = 'sine';
-    osc1.frequency.setValueAtTime(freq1 * 0.85, now);
-    osc1.frequency.exponentialRampToValueAtTime(freq1, now + 0.06);
-
-    gain1.gain.setValueAtTime(0.22, now);
-    gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
-
-    osc1.connect(gain1);
-    gain1.connect(ctx.destination);
-    osc1.start(now);
-    osc1.stop(now + 0.35);
-
-    // Обертон-колокольчик
-    const osc2 = ctx.createOscillator();
-    const gain2 = ctx.createGain();
-    osc2.type = 'triangle';
-    osc2.frequency.setValueAtTime(freq2, now + 0.03);
-    osc2.frequency.exponentialRampToValueAtTime(freq2 * 1.02, now + 0.28);
-
-    gain2.gain.setValueAtTime(0.001, now);
-    gain2.gain.linearRampToValueAtTime(0.14, now + 0.04);
-    gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
-
-    osc2.connect(gain2);
-    gain2.connect(ctx.destination);
-    osc2.start(now);
-    osc2.stop(now + 0.33);
-  }
-
-  /** Взрыв Сверхновой при слиянии двух шаров 11-го уровня */
-  public playSupernova(): void {
-    const ctx = this.getContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-
-    const chord = [523.25, 659.25, 783.99, 1046.5, 1318.5];
-    chord.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
-      const start = now + idx * 0.045;
-      osc.frequency.setValueAtTime(freq, start);
-      osc.frequency.exponentialRampToValueAtTime(freq * 1.06, start + 0.65);
-
-      gain.gain.setValueAtTime(0.16, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.7);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + 0.72);
-    });
-
-    this.playBomb();
-  }
-
-  /** Звук бустера «Встряхнуть» */
-  public playShake(): void {
-    const ctx = this.getContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(95, now);
-    osc.frequency.exponentialRampToValueAtTime(360, now + 0.22);
-    osc.frequency.exponentialRampToValueAtTime(140, now + 0.42);
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(650, now);
-
-    gain.gain.setValueAtTime(0.2, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
-
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.45);
-  }
-
-  /** Звук взрыва бомбы и очистки шаров */
-  public playBomb(): void {
-    const ctx = this.getContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-
-    // 1. Суб-басовый удар
-    const sub = ctx.createOscillator();
-    const subGain = ctx.createGain();
-    sub.type = 'sine';
-    sub.frequency.setValueAtTime(160, now);
-    sub.frequency.exponentialRampToValueAtTime(34, now + 0.38);
-
-    subGain.gain.setValueAtTime(0.32, now);
-    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
-
-    sub.connect(subGain);
-    subGain.connect(ctx.destination);
-    sub.start(now);
-    sub.stop(now + 0.41);
-
-    // 2. Шумовой взрыв с фильтром
-    const bufferSize = Math.floor(ctx.sampleRate * 0.35);
-    const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const output = noiseBuffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      output[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.35));
-    }
-
-    const whiteNoise = ctx.createBufferSource();
-    whiteNoise.buffer = noiseBuffer;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1200, now);
-    filter.frequency.exponentialRampToValueAtTime(140, now + 0.34);
-
-    const noiseGain = ctx.createGain();
-    noiseGain.gain.setValueAtTime(0.26, now);
-    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
-
-    whiteNoise.connect(filter);
-    filter.connect(noiseGain);
-    noiseGain.connect(ctx.destination);
-    whiteNoise.start(now);
-  }
-
-  /** Тихий сигнал таймера переполнения */
-  public playDangerTick(urgency: number): void {
-    const ctx = this.getContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    const freq = 520 + urgency * 340;
-    osc.frequency.setValueAtTime(freq, now);
-    osc.frequency.exponentialRampToValueAtTime(freq * 0.9, now + 0.07);
-
-    gain.gain.setValueAtTime(0.09, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.08);
-  }
-
-  /** Звук проигрыша (Game Over) */
-  public playGameOver(): void {
-    const ctx = this.getContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const notes = [392.0, 349.23, 311.13, 261.63];
-    notes.forEach((freq, i) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      const t = now + i * 0.14;
-      osc.frequency.setValueAtTime(freq, t);
-      osc.frequency.exponentialRampToValueAtTime(freq * 0.94, t + 0.22);
-
-      gain.gain.setValueAtTime(0.18, t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t);
-      osc.stop(t + 0.25);
-    });
-  }
-}
-
-const soundEngine = new ProceduralSoundEngine();
-
-// ============================================================================
-// 4. КОНФИГУРАЦИЯ 11 УРОВНЕЙ ЭВОЛЮЦИИ НЕОНОВЫХ ЯДЕР
-// ============================================================================
-interface OrbLevelSpec {
-  level: number;
-  nameRu: string;
-  nameEn: string;
-  radius: number;
-  points: number;
-  colorCore: string;
-  colorMid: string;
-  colorEdge: string;
-  glowColor: string;
-  faceStyle: 'curious' | 'happy' | 'cheer' | 'surprised' | 'smirk' | 'blush' | 'dreamy' | 'starry' | 'radiant' | 'royal' | 'cosmic';
-  pattern: 'dots' | 'ring' | 'triangle' | 'orbit' | 'hex' | 'doubleRing' | 'saturn' | 'star' | 'pulsar' | 'crown' | 'supernova';
-}
-
-const ORB_LEVELS: OrbLevelSpec[] = [
-  {
-    level: 0,
-    nameRu: 'Искра',
-    nameEn: 'Spark',
-    radius: 17,
-    points: 10,
-    colorCore: '#E0F2FE',
-    colorMid: '#38BDF8',
-    colorEdge: '#0284C7',
-    glowColor: 'rgba(56, 189, 248, 0.55)',
-    faceStyle: 'curious',
-    pattern: 'dots',
-  },
-  {
-    level: 1,
-    nameRu: 'Пульсар',
-    nameEn: 'Pulsar',
-    radius: 23,
-    points: 20,
-    colorCore: '#CCFBF1',
-    colorMid: '#2DD4BF',
-    colorEdge: '#0F766E',
-    glowColor: 'rgba(45, 212, 191, 0.55)',
-    faceStyle: 'happy',
-    pattern: 'ring',
-  },
-  {
-    level: 2,
-    nameRu: 'Спутник',
-    nameEn: 'Satellite',
-    radius: 30,
-    points: 40,
-    colorCore: '#ECFCCB',
-    colorMid: '#A3E635',
-    colorEdge: '#4D7C0F',
-    glowColor: 'rgba(163, 230, 53, 0.55)',
-    faceStyle: 'cheer',
-    pattern: 'triangle',
-  },
-  {
-    level: 3,
-    nameRu: 'Комета',
-    nameEn: 'Comet',
-    radius: 38,
-    points: 80,
-    colorCore: '#FEF9C3',
-    colorMid: '#FACC15',
-    colorEdge: '#B45309',
-    glowColor: 'rgba(250, 204, 21, 0.55)',
-    faceStyle: 'surprised',
-    pattern: 'orbit',
-  },
-  {
-    level: 4,
-    nameRu: 'Астероид',
-    nameEn: 'Asteroid',
-    radius: 46,
-    points: 150,
-    colorCore: '#FFEDD5',
-    colorMid: '#FB923C',
-    colorEdge: '#C2410C',
-    glowColor: 'rgba(251, 146, 60, 0.55)',
-    faceStyle: 'smirk',
-    pattern: 'hex',
-  },
-  {
-    level: 5,
-    nameRu: 'Протопланета',
-    nameEn: 'Protoplanet',
-    radius: 55,
-    points: 260,
-    colorCore: '#FFE4E6',
-    colorMid: '#FB7185',
-    colorEdge: '#BE123C',
-    glowColor: 'rgba(244, 63, 94, 0.55)',
-    faceStyle: 'blush',
-    pattern: 'doubleRing',
-  },
-  {
-    level: 6,
-    nameRu: 'Газовый Гигант',
-    nameEn: 'Gas Giant',
-    radius: 65,
-    points: 420,
-    colorCore: '#F3E8FF',
-    colorMid: '#C084FC',
-    colorEdge: '#6B21A8',
-    glowColor: 'rgba(192, 132, 252, 0.55)',
-    faceStyle: 'dreamy',
-    pattern: 'saturn',
-  },
-  {
-    level: 7,
-    nameRu: 'Звезда-Карлик',
-    nameEn: 'Dwarf Star',
-    radius: 76,
-    points: 650,
-    colorCore: '#E0E7FF',
-    colorMid: '#818CF8',
-    colorEdge: '#3730A3',
-    glowColor: 'rgba(129, 140, 248, 0.6)',
-    faceStyle: 'starry',
-    pattern: 'star',
-  },
-  {
-    level: 8,
-    nameRu: 'Нейтронная',
-    nameEn: 'Neutron Star',
-    radius: 88,
-    points: 950,
-    colorCore: '#ECFEFF',
-    colorMid: '#22D3EE',
-    colorEdge: '#155E75',
-    glowColor: 'rgba(34, 211, 238, 0.65)',
-    faceStyle: 'radiant',
-    pattern: 'pulsar',
-  },
-  {
-    level: 9,
-    nameRu: 'Квазар',
-    nameEn: 'Quasar',
-    radius: 101,
-    points: 1400,
-    colorCore: '#FEF08A',
-    colorMid: '#F472B6',
-    colorEdge: '#831843',
-    glowColor: 'rgba(244, 114, 182, 0.7)',
-    faceStyle: 'royal',
-    pattern: 'crown',
-  },
-  {
-    level: 10,
-    nameRu: 'Сверхновая',
-    nameEn: 'Supernova Core',
-    radius: 115,
-    points: 2500,
-    colorCore: '#FFFFFF',
-    colorMid: '#FDE047',
-    colorEdge: '#F43F5E',
-    glowColor: 'rgba(253, 224, 71, 0.8)',
-    faceStyle: 'cosmic',
-    pattern: 'supernova',
-  },
-];
-
-// Размеры виртуального игрового стакана (масштабируются под любой экран с сохранением пропорций)
-const JAR_WIDTH = 380;
-const JAR_HEIGHT = 510;
-const OVERFLOW_LINE_Y = 78; // Пунктирная красная линия переполнения
-const DROP_SPAWN_Y = 38; // Высота прицельной каретки
-const OVERFLOW_LIMIT_SECONDS = 2.5; // 2.5 секунды выше линии -> Game Over
-
-// ============================================================================
-// 5. ТИПЫ ФИЗИЧЕСКИХ ОБЪЕКТОВ И ЭФФЕКТОВ
-// ============================================================================
-interface Orb {
+interface GemBody {
   id: number;
   level: number;
   x: number;
@@ -916,22 +30,24 @@ interface Orb {
   scale: number;
   scaleVel: number;
   age: number;
-  blinkPhase: number;
+  isGilded: boolean;
   mergedFlag: boolean;
 }
 
-interface Particle {
+interface ShardParticle {
   x: number;
   y: number;
   vx: number;
   vy: number;
-  radius: number;
+  size: number;
+  rot: number;
+  vrot: number;
   color: string;
   alpha: number;
   decay: number;
 }
 
-interface Shockwave {
+interface RippleWave {
   x: number;
   y: number;
   radius: number;
@@ -941,7 +57,7 @@ interface Shockwave {
   lineWidth: number;
 }
 
-interface FloatingText {
+interface FloatingBadge {
   x: number;
   y: number;
   vy: number;
@@ -954,442 +70,715 @@ interface FloatingText {
   maxLife: number;
 }
 
-// Вспомогательная функция отрисовки конкретного ядра на любом Canvas (в стакане, в очереди и в шкале эволюции)
-function drawCosmicOrb(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  radius: number,
-  level: number,
-  angle: number,
-  timeSec: number,
-  isDanger: boolean = false,
-  isBombTarget: boolean = false
-): void {
-  const spec = ORB_LEVELS[Math.min(ORB_LEVELS.length - 1, Math.max(0, level))];
-  if (radius <= 1) return;
-
-  ctx.save();
-  ctx.translate(x, y);
-
-  // Внешнее неоновое свечение
-  const glowGrad = ctx.createRadialGradient(0, 0, radius * 0.55, 0, 0, radius * 1.24);
-  glowGrad.addColorStop(0, spec.glowColor);
-  glowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = glowGrad;
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 1.24, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Основное сферическое тело с радиальным неоновым градиентом
-  const bodyGrad = ctx.createRadialGradient(-radius * 0.28, -radius * 0.3, radius * 0.08, 0, 0, radius);
-  bodyGrad.addColorStop(0, spec.colorCore);
-  bodyGrad.addColorStop(0.52, spec.colorMid);
-  bodyGrad.addColorStop(1, spec.colorEdge);
-
-  ctx.fillStyle = bodyGrad;
-  ctx.beginPath();
-  ctx.arc(0, 0, radius, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Неоновый контур сферы
-  ctx.lineWidth = Math.max(1.5, radius * 0.055);
-  ctx.strokeStyle = spec.colorCore;
-  ctx.stroke();
-
-  // Внутренний геометрический узор (вращается вместе с шаром)
-  ctx.save();
-  ctx.rotate(angle);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.26)';
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-  ctx.lineWidth = Math.max(1, radius * 0.04);
-
-  switch (spec.pattern) {
-    case 'dots': {
-      for (let i = 0; i < 4; i++) {
-        const a = (i * Math.PI) / 2;
-        ctx.beginPath();
-        ctx.arc(Math.cos(a) * radius * 0.62, Math.sin(a) * radius * 0.62, Math.max(1.3, radius * 0.08), 0, Math.PI * 2);
-        ctx.fill();
-      }
-      break;
-    }
-    case 'ring': {
-      ctx.beginPath();
-      ctx.arc(0, 0, radius * 0.68, 0, Math.PI * 2);
-      ctx.stroke();
-      break;
-    }
-    case 'triangle': {
-      ctx.beginPath();
-      for (let i = 0; i < 3; i++) {
-        const a = (i * Math.PI * 2) / 3 - Math.PI / 2;
-        const px = Math.cos(a) * radius * 0.72;
-        const py = Math.sin(a) * radius * 0.72;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.stroke();
-      break;
-    }
-    case 'orbit': {
-      ctx.setLineDash([radius * 0.18, radius * 0.14]);
-      ctx.beginPath();
-      ctx.arc(0, 0, radius * 0.72, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      break;
-    }
-    case 'hex': {
-      ctx.beginPath();
-      for (let i = 0; i < 6; i++) {
-        const a = (i * Math.PI) / 3;
-        const px = Math.cos(a) * radius * 0.74;
-        const py = Math.sin(a) * radius * 0.74;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.stroke();
-      break;
-    }
-    case 'doubleRing': {
-      ctx.beginPath();
-      ctx.arc(0, 0, radius * 0.76, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(0, 0, radius * 0.56, 0, Math.PI * 2);
-      ctx.stroke();
-      break;
-    }
-    case 'saturn': {
-      ctx.beginPath();
-      ctx.ellipse(0, 0, radius * 0.85, radius * 0.36, Math.PI / 7, 0, Math.PI * 2);
-      ctx.stroke();
-      break;
-    }
-    case 'star': {
-      ctx.beginPath();
-      for (let i = 0; i < 10; i++) {
-        const r = i % 2 === 0 ? radius * 0.78 : radius * 0.52;
-        const a = (i * Math.PI) / 5;
-        const px = Math.cos(a) * r;
-        const py = Math.sin(a) * r;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.stroke();
-      break;
-    }
-    case 'pulsar': {
-      for (let i = 0; i < 8; i++) {
-        const a = (i * Math.PI) / 4;
-        ctx.beginPath();
-        ctx.moveTo(Math.cos(a) * radius * 0.55, Math.sin(a) * radius * 0.55);
-        ctx.lineTo(Math.cos(a) * radius * 0.85, Math.sin(a) * radius * 0.85);
-        ctx.stroke();
-      }
-      ctx.beginPath();
-      ctx.arc(0, 0, radius * 0.66, 0, Math.PI * 2);
-      ctx.stroke();
-      break;
-    }
-    case 'crown': {
-      ctx.beginPath();
-      ctx.arc(0, 0, radius * 0.78, 0, Math.PI * 2);
-      ctx.stroke();
-      for (let i = 0; i < 6; i++) {
-        const a = (i * Math.PI) / 3;
-        ctx.beginPath();
-        ctx.arc(Math.cos(a) * radius * 0.78, Math.sin(a) * radius * 0.78, radius * 0.08, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      break;
-    }
-    case 'supernova': {
-      // Вращающиеся кристаллические кольца для 11-го уровня
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-      ctx.beginPath();
-      ctx.ellipse(0, 0, radius * 0.86, radius * 0.42, Math.PI / 4, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.ellipse(0, 0, radius * 0.86, radius * 0.42, -Math.PI / 4, 0, Math.PI * 2);
-      ctx.stroke();
-      break;
-    }
-  }
-  ctx.restore();
-
-  // Внутренний стеклянный блик в верхней левой части шара
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
-  ctx.beginPath();
-  ctx.ellipse(-radius * 0.32, -radius * 0.34, radius * 0.25, radius * 0.13, -Math.PI / 4, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-  ctx.beginPath();
-  ctx.arc(-radius * 0.46, -radius * 0.14, Math.max(1.2, radius * 0.065), 0, Math.PI * 2);
-  ctx.fill();
-
-  // Милая минималистичная эмоция/лицо (немного наклоняется по углу шара, но не переворачивается вверх ногами)
-  const faceTilt = Math.sin(angle) * 0.22;
-  ctx.save();
-  ctx.rotate(faceTilt);
-
-  const eyeOffsetX = radius * 0.28;
-  const eyeOffsetY = -radius * 0.04;
-  const eyeRadius = Math.max(1.8, radius * 0.095);
-  const isBlinking = Math.sin(timeSec * 2.8 + level * 1.7) > 0.96;
-
-  ctx.fillStyle = '#0F172A';
-  ctx.strokeStyle = '#0F172A';
-  ctx.lineWidth = Math.max(1.5, radius * 0.065);
-  ctx.lineCap = 'round';
-
-  // Румянец на щеках
-  if (radius >= 22) {
-    ctx.fillStyle = 'rgba(244, 63, 94, 0.38)';
-    ctx.beginPath();
-    ctx.ellipse(-eyeOffsetX * 1.32, eyeOffsetY + radius * 0.16, radius * 0.11, radius * 0.065, 0, 0, Math.PI * 2);
-    ctx.ellipse(eyeOffsetX * 1.32, eyeOffsetY + radius * 0.16, radius * 0.11, radius * 0.065, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  ctx.fillStyle = '#0F172A';
-
-  // Глаза
-  if (isBlinking || spec.faceStyle === 'cheer' || spec.faceStyle === 'dreamy') {
-    // Прищуренные дуги ^ ^
-    [-1, 1].forEach((dir) => {
-      ctx.beginPath();
-      ctx.arc(dir * eyeOffsetX, eyeOffsetY + radius * 0.03, eyeRadius * 1.05, Math.PI * 1.15, Math.PI * 1.85);
-      ctx.stroke();
-    });
-  } else {
-    [-1, 1].forEach((dir) => {
-      const ex = dir * eyeOffsetX;
-      ctx.beginPath();
-      ctx.arc(ex, eyeOffsetY, eyeRadius, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Белая искорка в глазах
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(ex - eyeRadius * 0.3, eyeOffsetY - eyeRadius * 0.3, eyeRadius * 0.38, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#0F172A';
-    });
-  }
-
-  // Рот / улыбка в зависимости от характера уровня
-  const mouthY = eyeOffsetY + radius * 0.17;
-  if (spec.faceStyle === 'surprised') {
-    ctx.beginPath();
-    ctx.arc(0, mouthY + radius * 0.03, Math.max(1.8, radius * 0.085), 0, Math.PI * 2);
-    ctx.fill();
-  } else if (spec.faceStyle === 'smirk') {
-    ctx.beginPath();
-    ctx.arc(radius * 0.04, mouthY - radius * 0.02, radius * 0.15, 0.15, Math.PI * 0.78);
-    ctx.stroke();
-  } else if (spec.faceStyle === 'royal' || spec.faceStyle === 'cosmic' || spec.faceStyle === 'radiant') {
-    // Открытая радостная улыбка :D
-    ctx.beginPath();
-    ctx.arc(0, mouthY - radius * 0.03, radius * 0.18, 0, Math.PI);
-    ctx.closePath();
-    ctx.fill();
-  } else {
-    // Классическая милая улыбка
-    ctx.beginPath();
-    ctx.arc(0, mouthY - radius * 0.03, radius * 0.15, 0.2, Math.PI - 0.2);
-    ctx.stroke();
-  }
-
-  ctx.restore();
-
-  // Тревожный ореол, если шар находится выше линии переполнения
-  if (isDanger) {
-    const pulse = 0.55 + 0.45 * Math.sin(timeSec * 16);
-    ctx.strokeStyle = `rgba(244, 63, 94, ${pulse})`;
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.arc(0, 0, radius + 4, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  // Прицел бустера «Бомба»
-  if (isBombTarget) {
-    ctx.strokeStyle = '#F43F5E';
-    ctx.lineWidth = 2.5;
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    ctx.arc(0, 0, radius + 6, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-
-  ctx.restore();
+interface WindParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  length: number;
+  thickness: number;
+  alpha: number;
+  color: string;
+  waveOffset: number;
 }
 
-// ============================================================================
-// 6. ГЛАВНЫЙ КОМПОНЕНТ ИГРЫ
-// ============================================================================
-export default function App() {
-  const [lang, setLang] = useState<LangCode>('RU');
-  const t = I18N[lang];
+interface FinaleAnimationState {
+  active: boolean;
+  elapsed: number;
+  duration: number;
+  originX: number;
+  originY: number;
+  gemA: { x: number; y: number; angle: number };
+  gemB: { x: number; y: number; angle: number };
+}
 
+const BASE_CRUCIBLE_W = 412;
+const BASE_CRUCIBLE_H = 612;
+const COSMIC_CRUCIBLE_W = 580;
+const COSMIC_CRUCIBLE_H = 540;
+const OVERFLOW_Y = 92;
+const RAIL_Y = 44;
+const OVERFLOW_SECONDS = 2.8;
+const TIDE_INTERVAL_DROPS = 10;
+const TIDE_DURATION_SEC = 4.5;
+
+const STARFIELD_SEEDS = Array.from({ length: 76 }, (_, i) => ({
+  nx: ((i * 73 + 19) % 100) / 100,
+  ny: ((i * 41 + 37) % 100) / 100,
+  size: 0.9 + (i % 4) * 0.65,
+  phase: i * 0.77,
+  speed: 1.4 + (i % 5) * 0.55,
+  color: i % 5 === 0 ? '#FDE047' : i % 3 === 0 ? '#67E8F9' : '#FFFFFF',
+}));
+
+const TEXTS: Record<
+  LangCode,
+  {
+    gameTitle: string;
+    subtitle: string;
+    modeClassicTitle: string;
+    modeClassicDesc: string;
+    modeTideTitle: string;
+    modeTideDesc: string;
+    playBtn: string;
+    resumeBtn: string;
+    atlasBtn: string;
+    atlasTitle: string;
+    atlasSubtitle: string;
+    closeBtn: string;
+    score: string;
+    best: string;
+    next: string;
+    hold: string;
+    orderLabel: string;
+    surgeLabel: string;
+    surgeReady: string;
+    scaleLabel: string;
+    shakeBtn: string;
+    chiselBtn: string;
+    adShort: string;
+    chiselBanner: string;
+    cancelBtn: string;
+    dangerLabel: string;
+    pauseTitle: string;
+    menuBtn: string;
+    restartBtn: string;
+    gameOverTitle: string;
+    gameOverSub: string;
+    finalScore: string;
+    newRecord: string;
+    secondChanceBtn: string;
+    secondChanceSub: string;
+    combo: string;
+    imperialBanner: string;
+    orderDone: string;
+    shakeUsed: string;
+    shakeGranted: string;
+    chiselGranted: string;
+    secondChanceUsed: string;
+    tideLeft: string;
+    tideRight: string;
+    tideSoon: string;
+    tutorialHint: string;
+    adSimInterstitial: string;
+    adSimRewarded: string;
+    adUnavailable: string;
+    soundOn: string;
+    soundOff: string;
+    discovered: string;
+    lockedGem: string;
+    statsOrders: string;
+    statsMerges: string;
+    orderMerge: string;
+    orderCombo: string;
+    pauseBtn: string;
+    controlsHint: string;
+    supernovaStage1Banner: string;
+    supernovaStage1StormBanner: string;
+    supernovaFinaleBanner: string;
+    supernovaFinaleStormBanner: string;
+    victoryBadge: string;
+    victoryTitle: string;
+    victoryStormTitle: string;
+    victorySub: string;
+    victoryStormSub: string;
+    victoryRankLabel: string;
+    victoryRankValue: string;
+    victoryRankStormValue: string;
+    victoryMerges: string;
+    howToBtn: string;
+    howToTitle: string;
+    howToSteps: Array<{ title: string; desc: string }>;
+  }
+> = {
+  RU: {
+    gameTitle: 'Самоцветный Космос',
+    subtitle: 'Добрая головоломка слияния с живыми камушками, целями и звёздной сверхновой',
+    modeClassicTitle: 'Солнечный мир',
+    modeClassicDesc: 'Уютное слияние с целями этапа, резервом и звёздной сверхновой',
+    modeTideTitle: 'Космический шторм',
+    modeTideDesc: 'Сияющая туманность с солнечным ветром: каждые 10 шаров налетает звёздный шторм и меняет притяжение',
+    playBtn: 'Играть',
+    resumeBtn: 'Продолжить',
+    atlasBtn: 'Коллекция камней',
+    atlasTitle: 'Коллекция самоцветов',
+    atlasSubtitle: 'Познакомьтесь со всеми 11 весёлыми камушками',
+    closeBtn: 'Закрыть',
+    score: 'Счёт',
+    best: 'Рекорд',
+    next: 'След.',
+    hold: 'Резерв',
+    orderLabel: 'Цель этапа',
+    surgeLabel: 'Искорка',
+    surgeReady: 'Золотой камень!',
+    scaleLabel: 'Все самоцветы',
+    shakeBtn: 'Встряхнуть',
+    chiselBtn: 'Кирка',
+    adShort: 'Реклама',
+    chiselBanner: 'Нажмите на любой камушек, чтобы убрать его',
+    cancelBtn: 'Отмена',
+    dangerLabel: 'Край баночки',
+    pauseTitle: 'Пауза',
+    menuBtn: 'В меню',
+    restartBtn: 'Заново',
+    gameOverTitle: 'Баночка полна!',
+    gameOverSub: 'Весёлые камушки добрались до самого края',
+    finalScore: 'Ваш счёт',
+    newRecord: 'Новый рекорд!',
+    secondChanceBtn: 'Второй шанс (За рекламу)',
+    secondChanceSub: 'Освободит верх баночки (40%) и продолжит игру',
+    combo: 'Комбо',
+    imperialBanner: 'СУПЕР-АЛМАЗ!',
+    orderDone: 'Цель достигнута!',
+    shakeUsed: 'Прыг-скок!',
+    shakeGranted: '+7 Встряхиваний!',
+    chiselGranted: '+3 Кирки!',
+    secondChanceUsed: 'Место расчищено!',
+    tideLeft: '← Шторм влево',
+    tideRight: 'Шторм вправо →',
+    tideSoon: 'До шторма',
+    tutorialHint: 'Ведите пальцем или мышкой и отпустите камушек',
+    adSimInterstitial: 'Короткая рекламная пауза...',
+    adSimRewarded: 'Просмотр видео за бонус...',
+    adUnavailable: 'Реклама сейчас недоступна, попробуйте позже',
+    soundOn: 'Звук',
+    soundOff: 'Тишина',
+    discovered: 'Открыто',
+    lockedGem: 'Ещё не найден',
+    statsOrders: 'Цели',
+    statsMerges: 'Слияния',
+    orderMerge: 'Собрать',
+    orderCombo: 'Комбо-серия',
+    pauseBtn: 'Пауза',
+    controlsHint: 'Пробел — резерв · Стрелки или касание — бросок',
+    supernovaStage1Banner: 'СВЕРХНОВАЯ! Звёздный космос!',
+    supernovaStage1StormBanner: 'ГИПЕР-ШТОРМ! Пульсар-Арена!',
+    supernovaFinaleBanner: 'СВЕРХНОВАЯ ВСЕЙ ВСЕЛЕННОЙ!',
+    supernovaFinaleStormBanner: 'ГАЛАКТИЧЕСКИЙ ШТОРМ ВСЕЛЕННОЙ!',
+    victoryBadge: 'ПОБЕДА ВСЕЛЕННОЙ',
+    victoryTitle: 'Повелитель Сверхновой!',
+    victoryStormTitle: 'Покоритель Космического Шторма!',
+    victorySub: 'Вы соединили Звёздные Алмазы с короной и зажгли новую Вселенную!',
+    victoryStormSub: 'Вы обуздали солнечный ветер и пробудили сияющую Туманность Пульсаров!',
+    victoryRankLabel: 'Итоговый рейтинг',
+    victoryRankValue: 'Легенда Космоса · S+',
+    victoryRankStormValue: 'Повелитель Галактик · S+',
+    victoryMerges: 'Слияний за игру',
+    howToBtn: 'Правила',
+    howToTitle: 'Как играть',
+    howToSteps: [
+      {
+        title: '1. Соединяй одинаковые самоцветы',
+        desc: 'Бросай камушки в баночку: одинаковые пары сливаются в более редкий самоцвет (от I до XI).',
+      },
+      {
+        title: '2. Используй Резерв и Искорку ×2',
+        desc: 'Откладывай камушек в «Резерв» (кнопка или Пробел). Выполняй цели этапа, чтобы зарядить Золотой камень ×2!',
+      },
+      {
+        title: '3. Сверхновая в два этапа',
+        desc: 'Собери два Алмаза XI — арена перевернётся в звёздный Космос. Повтори слияние для финала Вселенной!',
+      },
+      {
+        title: '4. Режим «Космический шторм»',
+        desc: 'Каждые 10 бросков налетает солнечный ветер и меняет направление притяжения — строй устойчивые цепочки!',
+      },
+    ],
+  },
+  EN: {
+    gameTitle: 'Starlight Gems',
+    subtitle: 'Friendly crystal merge puzzle with lively gems, goals & supernova',
+    modeClassicTitle: 'Sunny Realm',
+    modeClassicDesc: 'Cozy synthesis with stage goals, hold pocket & cosmic supernova',
+    modeTideTitle: 'Cosmic Storm',
+    modeTideDesc: 'Bioluminescent aurora space: every 10 drops a solar wind storm erupts and shifts gravity!',
+    playBtn: 'Play',
+    resumeBtn: 'Resume',
+    atlasBtn: 'Gem Collection',
+    atlasTitle: 'Gemstone Collection',
+    atlasSubtitle: 'Meet all 11 cheerful gem friends in the jar',
+    closeBtn: 'Close',
+    score: 'Score',
+    best: 'Best',
+    next: 'Next',
+    hold: 'Hold',
+    orderLabel: 'Stage Goal',
+    surgeLabel: 'Spark',
+    surgeReady: 'Golden Gem!',
+    scaleLabel: 'Gem Friends',
+    shakeBtn: 'Shake',
+    chiselBtn: 'Chisel',
+    adShort: 'Ad',
+    chiselBanner: 'Tap any gem inside the jar to clear it cleanly',
+    cancelBtn: 'Cancel',
+    dangerLabel: 'Near Top',
+    pauseTitle: 'Paused',
+    menuBtn: 'Main Menu',
+    restartBtn: 'Play Again',
+    gameOverTitle: 'Jar Is Full!',
+    gameOverSub: 'The gem friends reached the upper rim',
+    finalScore: 'Final Score',
+    newRecord: 'New Record!',
+    secondChanceBtn: 'Second Chance (Watch Ad)',
+    secondChanceSub: 'Clears the top 40% of gems and keeps playing',
+    combo: 'Combo',
+    imperialBanner: 'ROYAL DIAMOND!',
+    orderDone: 'Goal Reached!',
+    shakeUsed: 'Bounce Time!',
+    shakeGranted: '+7 Shakes!',
+    chiselGranted: '+3 Chisels!',
+    secondChanceUsed: 'Space cleared!',
+    tideLeft: '← Solar Wind',
+    tideRight: 'Solar Wind →',
+    tideSoon: 'Next Storm',
+    tutorialHint: 'Drag across the jar and release to drop your gem',
+    adSimInterstitial: 'Loading short break...',
+    adSimRewarded: 'Playing rewarded video...',
+    adUnavailable: 'Ad is currently unavailable, please try later',
+    soundOn: 'Sound',
+    soundOff: 'Muted',
+    discovered: 'Found',
+    lockedGem: 'Not discovered yet',
+    statsOrders: 'Goals',
+    statsMerges: 'Merges',
+    orderMerge: 'Craft',
+    orderCombo: 'Combo Chain',
+    pauseBtn: 'Pause',
+    controlsHint: 'Space: Hold Swap · Arrows or Touch: Aim & Drop',
+    supernovaStage1Banner: 'SUPERNOVA! Cosmic Arena!',
+    supernovaStage1StormBanner: 'HYPER-STORM! Pulsar Arena!',
+    supernovaFinaleBanner: 'UNIVERSE SUPERNOVA!',
+    supernovaFinaleStormBanner: 'GALACTIC AURORA SUPERNOVA!',
+    victoryBadge: 'UNIVERSE VICTORY',
+    victoryTitle: 'Master of the Supernova!',
+    victoryStormTitle: 'Sovereign of the Cosmic Storm!',
+    victorySub: 'You united the Starry Crown Diamonds and ignited a brand new Universe!',
+    victoryStormSub: 'You mastered the solar winds and awakened the radiant Aurora Pulsar Nebula!',
+    victoryRankLabel: 'Cosmic Rank',
+    victoryRankValue: 'Galaxy Legend · S+',
+    victoryRankStormValue: 'Aurora Sovereign · S+',
+    victoryMerges: 'Merges Made',
+    howToBtn: 'Rules',
+    howToTitle: 'How to Play',
+    howToSteps: [
+      {
+        title: '1. Merge Matching Gems',
+        desc: 'Aim and drop crystal friends into the jar. Identical gems merge up the 11-tier chain (I to XI).',
+      },
+      {
+        title: '2. Hold Pocket & Golden Spark ×2',
+        desc: 'Save any piece in Hold (button or Space). Reach Stage Goals to charge a ×2 Golden Gem!',
+      },
+      {
+        title: '3. Two-Stage Supernova',
+        desc: 'Unite two Crown Diamonds (XI) to expand into Starlight Space, then merge again for the Universe Finale!',
+      },
+      {
+        title: '4. Cosmic Storm Mode',
+        desc: 'Every 10 drops a solar wind storm erupts and shifts gravity — plan angled cascades!',
+      },
+    ],
+  },
+};
+
+function createOrder(completedCount: number, unlockedMax: number, id: number): CraftingOrder {
+  const tierIndex = completedCount % 4;
+  if (tierIndex === 2) {
+    const chainTarget = completedCount >= 4 ? 3 : 2;
+    return {
+      id,
+      kind: 'combo_chain',
+      targetLevel: 0,
+      targetCount: chainTarget,
+      progress: 0,
+      bonusPoints: chainTarget * 180,
+      surgeGain: 50,
+    };
+  }
+
+  const maxCap = Math.min(7, Math.max(2, unlockedMax));
+  const minLvl = Math.min(4, 1 + Math.floor(completedCount / 3));
+  const targetLevel = Math.min(maxCap, minLvl + (completedCount % 3));
+  const targetCount = targetLevel <= 3 ? 2 : 1;
+
+  return {
+    id,
+    kind: 'merge_tier',
+    targetLevel,
+    targetCount,
+    progress: 0,
+    bonusPoints: Math.round(GEM_TIERS[targetLevel].points * 2.4 * targetCount),
+    surgeGain: 50,
+  };
+}
+
+function computeDropLandingY(aimX: number, radius: number, gems: GemBody[], arenaH: number): number {
+  let landingY = arenaH - radius;
+  for (const gem of gems) {
+    const dx = aimX - gem.x;
+    const sumR = radius + gem.radius;
+    if (Math.abs(dx) < sumR) {
+      const verticalOffset = Math.sqrt(Math.max(0, sumR * sumR - dx * dx));
+      const candidateY = gem.y - verticalOffset;
+      if (candidateY < landingY) {
+        landingY = candidateY;
+      }
+    }
+  }
+  return Math.max(RAIL_Y + radius * 0.5, landingY);
+}
+
+function GemSwatchCanvas({
+  level,
+  size = 32,
+  locked = false,
+  isGilded = false,
+  isCosmic = false,
+  isStormMode = false,
+  showRoman = false,
+}: {
+  level: number;
+  size?: number;
+  locked?: boolean;
+  isGilded?: boolean;
+  isCosmic?: boolean;
+  isStormMode?: boolean;
+  showRoman?: boolean;
+}) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = size * dpr;
+    canvas.height = size * dpr;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size, size);
+    drawFacetedGem(ctx, size / 2, size / 2, size * 0.4, level, 0, 0, {
+      alpha: locked ? 0.28 : 1,
+      isGilded,
+      isCosmic,
+      isStormMode,
+      showRoman,
+    });
+  }, [level, size, locked, isGilded, isCosmic, isStormMode, showRoman]);
+
+  return <canvas ref={ref} style={{ width: size, height: size }} className="shrink-0 block" />;
+}
+
+export default function App() {
+  const initialProfile = useRef<SavedProfile>(vkPlatform.loadLocalProfile());
+
+  const [screen, setScreen] = useState<GameScreenState>('TITLE');
+  const [mode, setMode] = useState<GameMode>('classic');
+  const [lang, setLang] = useState<LangCode>(initialProfile.current.lang);
+  const t = TEXTS[lang];
+
+  const [profile, setProfile] = useState<SavedProfile>(initialProfile.current);
   const [score, setScore] = useState<number>(0);
-  const [bestScore, setBestScore] = useState<number>(() => window.PlatformSDK.loadBestScore());
-  const [nextOrbLevel, setNextOrbLevel] = useState<number>(0);
-  const [unlockedMaxLevel, setUnlockedMaxLevel] = useState<number>(2);
-  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [nextLevel, setNextLevel] = useState<number>(1);
+  const [holdLevel, setHoldLevel] = useState<number | null>(null);
+  const [canSwapHold, setCanSwapHold] = useState<boolean>(true);
+  const [surgePercent, setSurgePercent] = useState<number>(0);
+  const [activeOrder, setActiveOrder] = useState<CraftingOrder>(() =>
+    createOrder(0, initialProfile.current.unlockedMaxLevel, 1)
+  );
+  const [tideState, setTideState] = useState<{ active: boolean; dir: -1 | 1; dropsLeft: number }>({
+    active: false,
+    dir: 1,
+    dropsLeft: TIDE_INTERVAL_DROPS,
+  });
+
+  const [isMuted, setIsMuted] = useState<boolean>(initialProfile.current.muted);
   const [shakeCharges, setShakeCharges] = useState<number>(0);
-  const [bombCharges, setBombCharges] = useState<number>(0);
-  const [isBombMode, setIsBombMode] = useState<boolean>(false);
-  const [isGameOver, setIsGameOver] = useState<boolean>(false);
-  const [adOverlayType, setAdOverlayType] = useState<string | null>(null);
+  const [chiselCharges, setChiselCharges] = useState<number>(0);
+  const [isChiselMode, setIsChiselMode] = useState<boolean>(false);
+  const [gemCount, setGemCount] = useState<number>(0);
+  const [showAtlas, setShowAtlas] = useState<boolean>(false);
+  const [showRules, setShowRules] = useState<boolean>(false);
+  const [isCosmicArena, setIsCosmicArena] = useState<boolean>(false);
+  const [adOverlayType, setAdOverlayType] = useState<'rewarded' | 'interstitial' | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [orbCount, setOrbCount] = useState<number>(0);
+  const hasNativeCapsule = vkPlatform.hasNativeHeaderCapsule();
 
   const toastTimerRef = useRef<number | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const nextPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const evoCanvasRefs = useRef<(HTMLCanvasElement | null)[]>([]);
+  const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Мутабельное игровое состояние в ref, чтобы цикл 60 FPS работал без лишних ре-рендеров React
   const gameRef = useRef<{
-    orbs: Orb[];
-    particles: Particle[];
-    shockwaves: Shockwave[];
-    floatingTexts: FloatingText[];
-    currentOrbLevel: number;
-    nextOrbLevel: number;
+    screen: GameScreenState;
+    mode: GameMode;
+    gems: GemBody[];
+    particles: ShardParticle[];
+    ripples: RippleWave[];
+    badges: FloatingBadge[];
+    windParticles: WindParticle[];
+    currentLevel: number;
+    nextLevel: number;
+    holdLevel: number | null;
+    canSwapHold: boolean;
+    isCurrentGilded: boolean;
+    surgePercent: number;
+    activeOrder: CraftingOrder;
+    orderSeq: number;
+    dropsCount: number;
+    tideTimer: number;
+    tideDir: -1 | 1;
     aimX: number;
     isPointerDown: boolean;
     activePointerId: number | null;
     dropCooldown: number;
-    hasDroppedFirstOrb: boolean;
+    hasDroppedFirst: boolean;
     tutorialAlpha: number;
     overflowTimer: number;
-    lastTickSecond: number;
+    lastTickBucket: number;
     shakeIntensity: number;
     comboCount: number;
     comboTimer: number;
     score: number;
-    bestScore: number;
+    bestClassic: number;
+    bestTide: number;
     unlockedMaxLevel: number;
+    ordersCompleted: number;
+    totalMerges: number;
+    sessionMerges: number;
     shakeCharges: number;
-    bombCharges: number;
-    isBombMode: boolean;
-    hoveredOrbId: number | null;
-    isGameOver: boolean;
+    chiselCharges: number;
+    isChiselMode: boolean;
+    hoveredGemId: number | null;
     isTabPaused: boolean;
     isAdPaused: boolean;
     nextId: number;
-    jarRect: { x: number; y: number; w: number; h: number; scale: number };
-    stars: { x: number; y: number; r: number; phase: number }[];
+    arenaW: number;
+    arenaH: number;
+    arenaTargetW: number;
+    arenaTargetH: number;
+    supernovaStage: 0 | 1 | 2;
+    flipAnim: number;
+    flipSwapped: boolean;
+    stage1FlashTimer: number;
+    finaleAnim: FinaleAnimationState | null;
+    crucibleRect: { x: number; y: number; w: number; h: number; scale: number };
+    keysHeld: { left: boolean; right: boolean };
   }>({
-    orbs: [],
+    screen: 'TITLE',
+    mode: 'classic',
+    gems: [],
     particles: [],
-    shockwaves: [],
-    floatingTexts: [],
-    currentOrbLevel: 0,
-    nextOrbLevel: 1,
-    aimX: JAR_WIDTH / 2,
+    ripples: [],
+    badges: [],
+    windParticles: [],
+    currentLevel: 0,
+    nextLevel: 1,
+    holdLevel: null,
+    canSwapHold: true,
+    isCurrentGilded: false,
+    surgePercent: 0,
+    activeOrder: createOrder(0, initialProfile.current.unlockedMaxLevel, 1),
+    orderSeq: 2,
+    dropsCount: 0,
+    tideTimer: 0,
+    tideDir: 1,
+    aimX: BASE_CRUCIBLE_W / 2,
     isPointerDown: false,
     activePointerId: null,
     dropCooldown: 0,
-    hasDroppedFirstOrb: false,
+    hasDroppedFirst: false,
     tutorialAlpha: 1,
     overflowTimer: 0,
-    lastTickSecond: 0,
+    lastTickBucket: 0,
     shakeIntensity: 0,
     comboCount: 0,
     comboTimer: 0,
     score: 0,
-    bestScore: window.PlatformSDK.loadBestScore(),
-    unlockedMaxLevel: 2,
+    bestClassic: initialProfile.current.bestClassic,
+    bestTide: initialProfile.current.bestTide,
+    unlockedMaxLevel: initialProfile.current.unlockedMaxLevel,
+    ordersCompleted: initialProfile.current.ordersCompleted,
+    totalMerges: initialProfile.current.totalMerges,
+    sessionMerges: 0,
     shakeCharges: 0,
-    bombCharges: 0,
-    isBombMode: false,
-    hoveredOrbId: null,
-    isGameOver: false,
+    chiselCharges: 0,
+    isChiselMode: false,
+    hoveredGemId: null,
     isTabPaused: false,
     isAdPaused: false,
     nextId: 1,
-    jarRect: { x: 0, y: 0, w: JAR_WIDTH, h: JAR_HEIGHT, scale: 1 },
-    stars: Array.from({ length: 48 }, () => ({
-      x: Math.random(),
-      y: Math.random(),
-      r: 0.7 + Math.random() * 1.4,
-      phase: Math.random() * Math.PI * 2,
-    })),
+    arenaW: BASE_CRUCIBLE_W,
+    arenaH: BASE_CRUCIBLE_H,
+    arenaTargetW: BASE_CRUCIBLE_W,
+    arenaTargetH: BASE_CRUCIBLE_H,
+    supernovaStage: 0,
+    flipAnim: 0,
+    flipSwapped: false,
+    stage1FlashTimer: 0,
+    finaleAnim: null,
+    crucibleRect: { x: 0, y: 0, w: BASE_CRUCIBLE_W, h: BASE_CRUCIBLE_H, scale: 1 },
+    keysHeld: { left: false, right: false },
   });
 
-  // Отрисовка мини-превью следующего шара и иконок шкалы эволюции
-  const renderStaticPreviews = useCallback((nextLvl: number, maxUnlocked: number) => {
-    // 1. Превью следующего шара
-    const nextCanvas = nextPreviewCanvasRef.current;
-    if (nextCanvas) {
-      const dpr = window.devicePixelRatio || 1;
-      const size = 44;
-      nextCanvas.width = size * dpr;
-      nextCanvas.height = size * dpr;
-      const nctx = nextCanvas.getContext('2d');
-      if (nctx) {
-        nctx.scale(dpr, dpr);
-        nctx.clearRect(0, 0, size, size);
-        drawCosmicOrb(nctx, size / 2, size / 2, 16, nextLvl, 0, 0);
-      }
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
     }
-
-    // 2. Иконки шкалы эволюции 1..11
-    ORB_LEVELS.forEach((spec, idx) => {
-      const c = evoCanvasRefs.current[idx];
-      if (!c) return;
-      const dpr = window.devicePixelRatio || 1;
-      const size = 28;
-      c.width = size * dpr;
-      c.height = size * dpr;
-      const ectx = c.getContext('2d');
-      if (!ectx) return;
-      ectx.scale(dpr, dpr);
-      ectx.clearRect(0, 0, size, size);
-      ectx.save();
-      if (idx > maxUnlocked) {
-        ectx.globalAlpha = 0.28;
-      }
-      drawCosmicOrb(ectx, size / 2, size / 2, 10.5, idx, 0, 0);
-      ectx.restore();
-    });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+    }, 3000);
   }, []);
 
-  // Инициализация PlatformSDK и обработчиков фокуса вкладки (обязательное правило модерации)
+  const syncProfileSave = useCallback((partial: Partial<SavedProfile>) => {
+    const saved = vkPlatform.saveProfile(partial);
+    setProfile(saved);
+  }, []);
+
+  const addScore = useCallback((points: number) => {
+    const g = gameRef.current;
+    g.score += points;
+    setScore(g.score);
+    if (g.mode === 'classic' && g.score > g.bestClassic) {
+      g.bestClassic = g.score;
+      setProfile((prev) => ({ ...prev, bestClassic: Math.max(prev.bestClassic, g.bestClassic) }));
+    } else if (g.mode === 'tide' && g.score > g.bestTide) {
+      g.bestTide = g.score;
+      setProfile((prev) => ({ ...prev, bestTide: Math.max(prev.bestTide, g.bestTide) }));
+    }
+  }, []);
+
+  const spawnGemShards = useCallback((x: number, y: number, level: number, count = 18) => {
+    const g = gameRef.current;
+    const spec = GEM_TIERS[Math.min(GEM_TIERS.length - 1, Math.max(0, level))];
+
+    g.ripples.push({
+      x,
+      y,
+      radius: spec.radius * 0.4,
+      maxRadius: spec.radius * 2.25,
+      color: spec.rimHex,
+      alpha: 0.72,
+      lineWidth: 2.5,
+    });
+
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 75 + Math.random() * 230;
+      g.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 45,
+        size: 2.4 + Math.random() * 4.4,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 10,
+        color: i % 3 === 0 ? spec.lightHex : i % 3 === 1 ? spec.midHex : spec.rimHex,
+        alpha: 1,
+        decay: 1.5 + Math.random() * 1.1,
+      });
+    }
+  }, []);
+
+  const resetBoardForPlay = useCallback((selectedMode: GameMode) => {
+    const g = gameRef.current;
+    const firstLvl = Math.floor(Math.random() * 3);
+    const secondLvl = Math.floor(Math.random() * 4);
+    const order = createOrder(0, g.unlockedMaxLevel, g.orderSeq++);
+
+    g.screen = 'PLAYING';
+    g.mode = selectedMode;
+    soundEngine.setMode(selectedMode);
+    g.gems = [];
+    g.particles = [];
+    g.ripples = [];
+    g.badges = [];
+    g.windParticles = [];
+    g.currentLevel = firstLvl;
+    g.nextLevel = secondLvl;
+    g.holdLevel = null;
+    g.canSwapHold = true;
+    g.isCurrentGilded = false;
+    g.surgePercent = 0;
+    g.activeOrder = order;
+    g.dropsCount = 0;
+    g.tideTimer = 0;
+    g.tideDir = 1;
+    g.arenaW = BASE_CRUCIBLE_W;
+    g.arenaH = BASE_CRUCIBLE_H;
+    g.arenaTargetW = BASE_CRUCIBLE_W;
+    g.arenaTargetH = BASE_CRUCIBLE_H;
+    g.supernovaStage = 0;
+    g.flipAnim = 0;
+    g.flipSwapped = false;
+    g.stage1FlashTimer = 0;
+    g.finaleAnim = null;
+    g.aimX = BASE_CRUCIBLE_W / 2;
+    g.isPointerDown = false;
+    g.activePointerId = null;
+    g.dropCooldown = 0.15;
+    g.hasDroppedFirst = false;
+    g.tutorialAlpha = 1;
+    g.overflowTimer = 0;
+    g.lastTickBucket = 0;
+    g.shakeIntensity = 0;
+    g.comboCount = 0;
+    g.comboTimer = 0;
+    g.score = 0;
+    g.sessionMerges = 0;
+    g.isChiselMode = false;
+    g.hoveredGemId = null;
+
+    setMode(selectedMode);
+    setScreen('PLAYING');
+    setIsCosmicArena(false);
+    setScore(0);
+    setNextLevel(secondLvl);
+    setHoldLevel(null);
+    setCanSwapHold(true);
+    setSurgePercent(0);
+    setActiveOrder(order);
+    setTideState({ active: false, dir: 1, dropsLeft: TIDE_INTERVAL_DROPS });
+    setIsChiselMode(false);
+    setGemCount(0);
+
+    vkPlatform.gameplayStart();
+  }, []);
+
   useEffect(() => {
-    window.PlatformSDK.onAudioPauseChange = (paused: boolean) => {
+    document.documentElement.lang = lang.toLowerCase();
+  }, [lang]);
+
+  useEffect(() => {
+    const darkTheme = screen === 'TITLE' ? mode === 'tide' : isCosmicArena || mode === 'tide';
+    vkPlatform.setViewSettings(darkTheme);
+  }, [screen, mode, isCosmicArena]);
+
+  useEffect(() => {
+    soundEngine.setUserMuted(initialProfile.current.muted);
+
+    vkPlatform.onAudioPauseChange = (paused) => {
       gameRef.current.isAdPaused = paused;
       soundEngine.setSystemPaused(paused || gameRef.current.isTabPaused);
     };
 
-    window.PlatformSDK.onAdOverlayChange = (msg: string | null) => {
-      setAdOverlayType(msg);
+    vkPlatform.onAdOverlayChange = (type) => {
+      setAdOverlayType(type);
     };
 
-    window.PlatformSDK.onToastMessage = (msg: string) => {
-      setToastMessage(msg);
-      if (toastTimerRef.current) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-      toastTimerRef.current = window.setTimeout(() => {
-        setToastMessage(null);
-      }, 3200);
+    vkPlatform.onToastMessage = (msg) => {
+      showToast(msg);
     };
 
-    window.PlatformSDK.init().then((loadedBest) => {
-      gameRef.current.bestScore = loadedBest;
-      setBestScore(loadedBest);
-      window.PlatformSDK.gameplayStart();
+    vkPlatform.init().then((loaded) => {
+      setProfile(loaded);
+      setLang(loaded.lang);
+      setIsMuted(loaded.muted);
+      soundEngine.setUserMuted(loaded.muted);
+      gameRef.current.bestClassic = Math.max(gameRef.current.bestClassic, loaded.bestClassic);
+      gameRef.current.bestTide = Math.max(gameRef.current.bestTide, loaded.bestTide);
+      gameRef.current.unlockedMaxLevel = loaded.unlockedMaxLevel;
+      gameRef.current.ordersCompleted = loaded.ordersCompleted;
+      gameRef.current.totalMerges = loaded.totalMerges;
     });
 
     const handlePause = () => {
@@ -1397,7 +786,7 @@ export default function App() {
       gameRef.current.isPointerDown = false;
       gameRef.current.activePointerId = null;
       soundEngine.setSystemPaused(true);
-      window.PlatformSDK.gameplayStop();
+      vkPlatform.gameplayStop();
     };
 
     const handleResume = () => {
@@ -1406,413 +795,494 @@ export default function App() {
       if (!gameRef.current.isAdPaused) {
         soundEngine.setSystemPaused(false);
       }
-      if (!gameRef.current.isGameOver && !gameRef.current.isAdPaused) {
-        window.PlatformSDK.gameplayStart();
+      if (gameRef.current.screen === 'PLAYING' && !gameRef.current.isAdPaused) {
+        vkPlatform.gameplayStart();
       }
     };
 
-    const onVisibilityChange = () => {
+    const onVisibility = () => {
       if (document.hidden) handlePause();
       else handleResume();
     };
 
-    // Подписка на сворачивание/разворачивание приложения внутри мобильного клиента ВКонтакте
-    const onVKBridgeEvent = (e: { detail: { type: string } }) => {
-      if (e?.detail?.type === 'VKWebAppViewHide') {
-        handlePause();
-      } else if (e?.detail?.type === 'VKWebAppViewRestore') {
-        handleResume();
-      }
-    };
-    try {
-      if (bridge && typeof bridge.subscribe === 'function') {
-        bridge.subscribe(onVKBridgeEvent);
-      }
-    } catch {}
-
-    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', handlePause);
     window.addEventListener('focus', handleResume);
-    window.addEventListener('pagehide', handlePause);
-
-    renderStaticPreviews(gameRef.current.nextOrbLevel, gameRef.current.unlockedMaxLevel);
+    const unsubVK = vkPlatform.subscribeLifecycle(handlePause, handleResume);
 
     return () => {
-      try {
-        if (bridge && typeof bridge.unsubscribe === 'function') {
-          bridge.unsubscribe(onVKBridgeEvent);
-        }
-      } catch {}
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('blur', handlePause);
       window.removeEventListener('focus', handleResume);
-      window.removeEventListener('pagehide', handlePause);
+      unsubVK();
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
-  }, [renderStaticPreviews]);
+  }, [showToast]);
 
-  useEffect(() => {
-    renderStaticPreviews(nextOrbLevel, unlockedMaxLevel);
-  }, [nextOrbLevel, unlockedMaxLevel, renderStaticPreviews]);
-
-  // Добавление очков и обновление рекорда
-  const addScore = useCallback((pts: number) => {
-    const g = gameRef.current;
-    g.score += pts;
-    setScore(g.score);
-    if (g.score > g.bestScore) {
-      g.bestScore = g.score;
-      setBestScore(g.bestScore);
-      window.PlatformSDK.saveBestScore(g.bestScore);
+  const rollDropTier = useCallback((unlockedMax: number): number => {
+    const cap = Math.min(4, Math.max(3, Math.floor(unlockedMax * 0.65)));
+    const weights = [30, 26, 22, 14, 8].slice(0, cap + 1);
+    const total = weights.reduce((acc, w) => acc + w, 0);
+    let roll = Math.random() * total;
+    for (let i = 0; i < weights.length; i++) {
+      roll -= weights[i];
+      if (roll <= 0) return i;
     }
+    return 0;
   }, []);
 
-  // Взрыв шара с частицами
-  const spawnExplosion = useCallback((x: number, y: number, level: number, particleCount: number = 22) => {
-    const g = gameRef.current;
-    const spec = ORB_LEVELS[Math.min(ORB_LEVELS.length - 1, Math.max(0, level))];
-
-    g.shockwaves.push({
-      x,
-      y,
-      radius: spec.radius * 0.45,
-      maxRadius: spec.radius * 2.2,
-      color: spec.colorCore,
-      alpha: 0.9,
-      lineWidth: 4,
-    });
-
-    for (let i = 0; i < particleCount; i++) {
-      const a = (Math.PI * 2 * i) / particleCount + (Math.random() - 0.5) * 0.35;
-      const speed = 70 + Math.random() * 210;
-      g.particles.push({
-        x,
-        y,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed - 25,
-        radius: 2.5 + Math.random() * 4.5,
-        color: i % 2 === 0 ? spec.colorCore : spec.colorMid,
-        alpha: 1,
-        decay: 1.5 + Math.random() * 1.1,
-      });
-    }
-  }, []);
-
-  // Сброс нового шара в стакан
-  const dropCurrentOrb = useCallback(() => {
-    const g = gameRef.current;
-    if (g.dropCooldown > 0 || g.isGameOver || g.isBombMode || g.isTabPaused || g.isAdPaused) return;
-
-    soundEngine.unlock();
-    soundEngine.playDrop();
-
-    const lvl = g.currentOrbLevel;
-    const spec = ORB_LEVELS[lvl];
-    const clampedX = Math.max(spec.radius + 6, Math.min(JAR_WIDTH - spec.radius - 6, g.aimX));
-
-    g.orbs.push({
-      id: g.nextId++,
-      level: lvl,
-      x: clampedX,
-      y: DROP_SPAWN_Y,
-      vx: (Math.random() - 0.5) * 8,
-      vy: 45,
-      radius: spec.radius,
-      mass: spec.radius * spec.radius,
-      angle: 0,
-      va: 0,
-      scale: 0.72,
-      scaleVel: 4.5,
-      age: 0,
-      blinkPhase: Math.random() * 10,
-      mergedFlag: false,
-    });
-
-    g.hasDroppedFirstOrb = true;
-    g.dropCooldown = 0.38; // Пауза перед появлением следующего шара
-
-    // Следующий шар выбирается случайно из первых 5 уровней (0..4)
-    g.currentOrbLevel = g.nextOrbLevel;
-    const nextLvl = Math.floor(Math.random() * 5);
-    g.nextOrbLevel = nextLvl;
-    setNextOrbLevel(nextLvl);
-    setOrbCount(g.orbs.length);
-
-    // Ограничиваем aimX радиусом нового шара
-    const newRadius = ORB_LEVELS[g.currentOrbLevel].radius;
-    g.aimX = Math.max(newRadius + 6, Math.min(JAR_WIDTH - newRadius - 6, g.aimX));
-  }, []);
-
-  // Применение импульса встряхивания стакана
-  const applyShakePulse = useCallback(
-    (bannerText: string) => {
+  const performDropAt = useCallback(
+    (dropX: number) => {
       const g = gameRef.current;
-      soundEngine.playShake();
-      g.shakeIntensity = 14;
-      g.orbs.forEach((orb) => {
-        orb.vy = -(340 + Math.random() * 240);
-        orb.vx += (Math.random() - 0.5) * 380;
-        orb.va += (Math.random() - 0.5) * 6;
+      if (g.screen !== 'PLAYING' || g.isChiselMode || g.dropCooldown > 0 || g.finaleAnim?.active) return;
+
+      const lvl = g.currentLevel;
+      const spec = GEM_TIERS[lvl];
+      const clampedX = Math.max(spec.radius + 6, Math.min(g.arenaW - spec.radius - 6, dropX));
+
+      g.hasDroppedFirst = true;
+      g.gems.push({
+        id: g.nextId++,
+        level: lvl,
+        x: clampedX,
+        y: RAIL_Y,
+        vx: (Math.random() - 0.5) * 10,
+        vy: 30,
+        radius: spec.radius,
+        mass: spec.radius * spec.radius,
+        angle: (Math.random() - 0.5) * 0.35,
+        va: (Math.random() - 0.5) * 1.1,
+        scale: 0.72,
+        scaleVel: 4.8,
+        age: 0,
+        isGilded: g.isCurrentGilded,
+        mergedFlag: false,
       });
-      g.floatingTexts.push({
-        x: JAR_WIDTH / 2,
-        y: JAR_HEIGHT * 0.45,
-        vy: -55,
-        text: bannerText,
-        color: '#2DD4BF',
+
+      soundEngine.playDrop();
+      g.dropCooldown = 0.42;
+      g.canSwapHold = true;
+      setCanSwapHold(true);
+
+      let promotedNext = g.nextLevel;
+      let nextGilded = false;
+      if (g.surgePercent >= 100) {
+        promotedNext = Math.min(GEM_TIERS.length - 2, promotedNext + 1);
+        nextGilded = true;
+        g.surgePercent = 0;
+        setSurgePercent(0);
+      }
+
+      g.currentLevel = promotedNext;
+      g.isCurrentGilded = nextGilded;
+      const rolledFuture = rollDropTier(g.unlockedMaxLevel);
+      g.nextLevel = rolledFuture;
+
+      setNextLevel(rolledFuture);
+      setGemCount(g.gems.length);
+
+      if (g.mode === 'tide') {
+        g.dropsCount += 1;
+        const remainder = g.dropsCount % TIDE_INTERVAL_DROPS;
+        if (remainder === 0) {
+          g.tideTimer = TIDE_DURATION_SEC;
+          g.tideDir = g.tideDir === 1 ? -1 : 1;
+          soundEngine.playCosmicStorm();
+          soundEngine.playGravityShift();
+          vkPlatform.tapticImpact('medium');
+          g.shakeIntensity = 18;
+
+          // Cosmic Storm Wind Gust swirls gems across the nebula chamber
+          for (const gem of g.gems) {
+            const heightFactor = 0.7 + 0.6 * (1 - gem.y / g.arenaH);
+            gem.vy -= (170 + Math.random() * 190) * heightFactor;
+            gem.vx += g.tideDir * (260 + Math.random() * 180);
+            gem.va += g.tideDir * (3.5 + Math.random() * 5.5);
+          }
+
+          // Spawn 56 sweeping Solar Wind & Aurora Lightning Streaks across the arena
+          for (let w = 0; w < 56; w++) {
+            const startX = g.tideDir === 1 ? -Math.random() * 120 : g.arenaW + Math.random() * 120;
+            g.windParticles.push({
+              x: startX,
+              y: 35 + Math.random() * (g.arenaH - 55),
+              vx: g.tideDir * (480 + Math.random() * 520),
+              vy: (Math.random() - 0.5) * 95,
+              length: 42 + Math.random() * 88,
+              thickness: 1.5 + Math.random() * 2.8,
+              alpha: 0.55 + Math.random() * 0.45,
+              color: w % 3 === 0 ? '#5EEAD4' : w % 3 === 1 ? '#38BDF8' : '#F472B6',
+              waveOffset: Math.random() * Math.PI * 2,
+            });
+          }
+
+          ['#5EEAD4', '#38BDF8', '#F472B6'].forEach((col, rIdx) => {
+            g.ripples.push({
+              x: g.tideDir === 1 ? 20 : g.arenaW - 20,
+              y: g.arenaH * (0.4 + rIdx * 0.14),
+              radius: 20,
+              maxRadius: g.arenaW * (0.85 + rIdx * 0.12),
+              color: col,
+              alpha: 0.78,
+              lineWidth: 3.6 - rIdx * 0.7,
+            });
+          });
+
+          setTideState({ active: true, dir: g.tideDir, dropsLeft: TIDE_INTERVAL_DROPS });
+          g.badges.push({
+            x: g.arenaW / 2,
+            y: g.arenaH * 0.28,
+            vy: -36,
+            text: g.tideDir === 1 ? TEXTS[lang].tideRight : TEXTS[lang].tideLeft,
+            color: '#5EEAD4',
+            alpha: 1,
+            scale: 1.18,
+            life: 0,
+            maxLife: 1.45,
+          });
+        } else {
+          setTideState((prev) => ({
+            ...prev,
+            dropsLeft: TIDE_INTERVAL_DROPS - remainder,
+          }));
+        }
+      }
+    },
+    [lang, rollDropTier]
+  );
+
+  const handleHoldSwap = useCallback(() => {
+    const g = gameRef.current;
+    if (g.screen !== 'PLAYING' || !g.canSwapHold || g.isChiselMode) return;
+    soundEngine.unlock();
+    soundEngine.playHoldSwap();
+
+    if (g.holdLevel === null) {
+      const stored = g.currentLevel;
+      g.holdLevel = stored;
+      g.currentLevel = g.nextLevel;
+      g.nextLevel = rollDropTier(g.unlockedMaxLevel);
+      setHoldLevel(stored);
+      setNextLevel(g.nextLevel);
+    } else {
+      const prevHold = g.holdLevel;
+      g.holdLevel = g.currentLevel;
+      g.currentLevel = prevHold;
+      setHoldLevel(g.holdLevel);
+    }
+
+    g.canSwapHold = false;
+    setCanSwapHold(false);
+  }, [rollDropTier]);
+
+  const applyShakeImpulse = useCallback((bannerText: string) => {
+    const g = gameRef.current;
+    if (g.gems.length === 0) return;
+
+    soundEngine.playShake();
+    g.shakeIntensity = 14;
+
+    for (const gem of g.gems) {
+      gem.vy -= 220 + Math.random() * 170;
+      gem.vx += (Math.random() - 0.5) * 320;
+      gem.va += (Math.random() - 0.5) * 6;
+    }
+
+    g.badges.push({
+      x: g.arenaW / 2,
+      y: g.arenaH * 0.4,
+      vy: -52,
+      text: bannerText,
+      color: g.supernovaStage >= 1 ? '#67E8F9' : '#047857',
+      alpha: 1,
+      scale: 1.08,
+      life: 0,
+      maxLife: 1.05,
+    });
+  }, []);
+
+  const handleShakeTool = useCallback(() => {
+    const g = gameRef.current;
+    if (g.screen !== 'PLAYING' || g.gems.length === 0 || g.finaleAnim?.active) return;
+    soundEngine.unlock();
+
+    if (g.shakeCharges > 0) {
+      const next = g.shakeCharges - 1;
+      g.shakeCharges = next;
+      setShakeCharges(next);
+      applyShakeImpulse(TEXTS[lang].shakeUsed);
+      return;
+    }
+
+    vkPlatform.showRewarded(() => {
+      if (g.gems.length > 0) {
+        g.shakeCharges = 6;
+        setShakeCharges(6);
+        applyShakeImpulse(TEXTS[lang].shakeGranted);
+      } else {
+        g.shakeCharges = 7;
+        setShakeCharges(7);
+      }
+    }, TEXTS[lang].adUnavailable);
+  }, [applyShakeImpulse, lang]);
+
+  const handleChiselTool = useCallback(() => {
+    const g = gameRef.current;
+    if (g.screen !== 'PLAYING' || g.finaleAnim?.active) return;
+    soundEngine.unlock();
+
+    if (g.isChiselMode) {
+      g.isChiselMode = false;
+      setIsChiselMode(false);
+      return;
+    }
+
+    if (g.gems.length === 0) return;
+
+    if (g.chiselCharges > 0) {
+      g.isChiselMode = true;
+      setIsChiselMode(true);
+      return;
+    }
+
+    vkPlatform.showRewarded(() => {
+      g.chiselCharges = 3;
+      setChiselCharges(3);
+      g.isChiselMode = true;
+      setIsChiselMode(true);
+      g.badges.push({
+        x: g.arenaW / 2,
+        y: g.arenaH * 0.4,
+        vy: -50,
+        text: TEXTS[lang].chiselGranted,
+        color: '#BE123C',
         alpha: 1,
         scale: 1.1,
         life: 0,
         maxLife: 1.1,
       });
-    },
-    []
-  );
-
-  // Бустер 1: «Встряхнуть» (5 зарядов за 1 просмотр рекламы; пока заряды > 0, реклама не запускается)
-  const handleBoosterShake = useCallback(() => {
-    const g = gameRef.current;
-    if (g.isGameOver || g.orbs.length === 0) return;
-    soundEngine.unlock();
-
-    if (g.shakeCharges > 0) {
-      const nextCharges = g.shakeCharges - 1;
-      g.shakeCharges = nextCharges;
-      setShakeCharges(nextCharges);
-      applyShakePulse(I18N[lang].shakeUsed);
-      return;
-    }
-
-    window.PlatformSDK.showRewarded(() => {
-      if (g.orbs.length > 0) {
-        g.shakeCharges = 4;
-        setShakeCharges(4);
-        applyShakePulse(I18N[lang].shakeGranted);
-      } else {
-        g.shakeCharges = 5;
-        setShakeCharges(5);
-      }
-    });
-  }, [applyShakePulse, lang]);
-
-  // Бустер 2: «Бомба» (2 заряда за 1 просмотр рекламы; пока заряды > 0, реклама не запускается)
-  const handleBoosterBomb = useCallback(() => {
-    const g = gameRef.current;
-    if (g.isGameOver) return;
-    soundEngine.unlock();
-
-    if (g.isBombMode) {
-      g.isBombMode = false;
-      setIsBombMode(false);
-      return;
-    }
-
-    if (g.orbs.length === 0) return;
-
-    if (g.bombCharges > 0) {
-      g.isBombMode = true;
-      setIsBombMode(true);
-      return;
-    }
-
-    window.PlatformSDK.showRewarded(() => {
-      g.bombCharges = 2;
-      setBombCharges(2);
-      g.isBombMode = true;
-      setIsBombMode(true);
-      g.floatingTexts.push({
-        x: JAR_WIDTH / 2,
-        y: JAR_HEIGHT * 0.4,
-        vy: -55,
-        text: I18N[lang].bombGranted,
-        color: '#FB7185',
-        alpha: 1,
-        scale: 1.12,
-        life: 0,
-        maxLife: 1.15,
-      });
-    });
+    }, TEXTS[lang].adUnavailable);
   }, [lang]);
 
-  // «Второй шанс (За рекламу)» на экране Game Over — удаляет 40% самых верхних шаров и продолжает игру
   const handleSecondChance = useCallback(() => {
     const g = gameRef.current;
     soundEngine.unlock();
 
-    window.PlatformSDK.showRewarded(() => {
-      if (g.orbs.length > 0) {
-        // Сортируем шары по верхней грани (от самых верхних к нижним)
-        const sortedByTop = [...g.orbs].sort((a, b) => a.y - a.radius - (b.y - b.radius));
-        const removeCount = Math.max(1, Math.ceil(sortedByTop.length * 0.4));
-        const idsToRemove = new Set(sortedByTop.slice(0, removeCount).map((o) => o.id));
+    vkPlatform.showRewarded(
+      () => {
+        if (g.gems.length > 0) {
+          const sorted = [...g.gems].sort((a, b) => a.y - a.radius - (b.y - b.radius));
+          const removeCount = Math.max(1, Math.ceil(sorted.length * 0.4));
+          const removeIds = new Set(sorted.slice(0, removeCount).map((gem) => gem.id));
 
-        g.orbs.forEach((orb) => {
-          if (idsToRemove.has(orb.id)) {
-            spawnExplosion(orb.x, orb.y, orb.level, 18);
-          }
+          g.gems.forEach((gem) => {
+            if (removeIds.has(gem.id)) {
+              spawnGemShards(gem.x, gem.y, gem.level, 16);
+            }
+          });
+
+          g.gems = g.gems.filter((gem) => !removeIds.has(gem.id));
+          setGemCount(g.gems.length);
+        }
+
+        soundEngine.playChisel();
+        vkPlatform.tapticNotification('success');
+        g.shakeIntensity = 11;
+        g.overflowTimer = 0;
+        g.screen = 'PLAYING';
+        setScreen('PLAYING');
+
+        g.badges.push({
+          x: g.arenaW / 2,
+          y: g.arenaH * 0.36,
+          vy: -48,
+          text: TEXTS[lang].secondChanceUsed,
+          color: g.supernovaStage >= 1 ? '#67E8F9' : '#047857',
+          alpha: 1,
+          scale: 1.05,
+          life: 0,
+          maxLife: 1.25,
         });
 
-        g.orbs = g.orbs.filter((orb) => !idsToRemove.has(orb.id));
-        setOrbCount(g.orbs.length);
-      }
+        vkPlatform.gameplayStart();
+      },
+      TEXTS[lang].adUnavailable,
+      undefined,
+      false
+    );
+  }, [lang, spawnGemShards]);
 
-      soundEngine.playBomb();
-      g.shakeIntensity = 12;
-      g.overflowTimer = 0;
-      g.isGameOver = false;
-      setIsGameOver(false);
-
-      g.floatingTexts.push({
-        x: JAR_WIDTH / 2,
-        y: JAR_HEIGHT * 0.35,
-        vy: -50,
-        text: I18N[lang].secondChanceUsed,
-        color: '#10B981',
-        alpha: 1,
-        scale: 1.1,
-        life: 0,
-        maxLife: 1.3,
-      });
-
-      window.PlatformSDK.gameplayStart();
-    });
-  }, [lang, spawnExplosion]);
-
-  // «Заново» (через Interstitial-рекламу PlatformSDK)
-  const handleRestartGame = useCallback(() => {
+  const handleRestartWithAd = useCallback(() => {
     soundEngine.unlock();
-    window.PlatformSDK.showInterstitial(() => {
-      const g = gameRef.current;
-      g.orbs = [];
-      g.particles = [];
-      g.shockwaves = [];
-      g.floatingTexts = [];
-      g.score = 0;
-      g.comboCount = 0;
-      g.comboTimer = 0;
-      g.overflowTimer = 0;
-      g.dropCooldown = 0;
-      g.isBombMode = false;
-      g.isGameOver = false;
-      g.currentOrbLevel = 0;
-      g.nextOrbLevel = 1;
-      g.aimX = JAR_WIDTH / 2;
-
-      setScore(0);
-      setNextOrbLevel(1);
-      setIsBombMode(false);
-      setIsGameOver(false);
-      setOrbCount(0);
-
-      window.PlatformSDK.gameplayStart();
+    vkPlatform.showInterstitial(() => {
+      resetBoardForPlay(gameRef.current.mode);
     });
+  }, [resetBoardForPlay]);
+
+  const handleTogglePause = useCallback(() => {
+    const g = gameRef.current;
+    if (g.screen === 'PLAYING') {
+      g.screen = 'PAUSED';
+      setScreen('PAUSED');
+      vkPlatform.gameplayStop();
+    } else if (g.screen === 'PAUSED') {
+      g.screen = 'PLAYING';
+      setScreen('PLAYING');
+      vkPlatform.gameplayStart();
+    }
   }, []);
 
-  // Переключение звука
   const toggleMute = useCallback(() => {
-    const nextMuted = !isMuted;
-    setIsMuted(nextMuted);
-    soundEngine.setUserMuted(nextMuted);
-    if (!nextMuted) {
-      soundEngine.unlock();
-    }
-  }, [isMuted]);
+    const next = !isMuted;
+    setIsMuted(next);
+    soundEngine.setUserMuted(next);
+    syncProfileSave({ muted: next });
+    if (!next) soundEngine.unlock();
+  }, [isMuted, syncProfileSave]);
 
-  // Перевод экранных координат указателя в виртуальные координаты стакана (0..JAR_WIDTH, 0..JAR_HEIGHT)
-  const screenToJarCoords = useCallback((clientX: number, clientY: number) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return { jx: JAR_WIDTH / 2, jy: 0 };
+  const toggleLang = useCallback(() => {
+    const next: LangCode = lang === 'RU' ? 'EN' : 'RU';
+    setLang(next);
+    syncProfileSave({ lang: next });
+  }, [lang, syncProfileSave]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const g = gameRef.current;
+      if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
+        if (g.screen === 'PLAYING' || g.screen === 'PAUSED') {
+          e.preventDefault();
+          handleTogglePause();
+        }
+        return;
+      }
+      if (g.screen !== 'PLAYING' || g.isTabPaused || g.isAdPaused) return;
+
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+        g.keysHeld.left = true;
+      } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+        g.keysHeld.right = true;
+      } else if (e.key === ' ' || e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        handleHoldSwap();
+      } else if (e.key === 'ArrowDown' || e.key === 'Enter') {
+        e.preventDefault();
+        soundEngine.unlock();
+        performDropAt(g.aimX);
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const g = gameRef.current;
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+        g.keysHeld.left = false;
+      } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+        g.keysHeld.right = false;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [handleHoldSwap, handleTogglePause, performDropAt]);
+
+  const screenToCrucible = useCallback((clientX: number, clientY: number) => {
+    const canvas = mainCanvasRef.current;
+    const g = gameRef.current;
+    if (!canvas) return { cx: g.arenaW / 2, cy: 0 };
     const rect = canvas.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
-    const { x, y, scale } = gameRef.current.jarRect;
+    const { x, y, scale } = g.crucibleRect;
     return {
-      jx: (sx - x) / scale,
-      jy: (sy - y) / scale,
+      cx: (clientX - rect.left - x) / scale,
+      cy: (clientY - rect.top - y) / scale,
     };
   }, []);
 
-  // Обработчики мыши / тача на игровом Canvas
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
       const g = gameRef.current;
-      if (g.isGameOver || g.isTabPaused || g.isAdPaused) return;
+      if (g.screen !== 'PLAYING' || g.isTabPaused || g.isAdPaused || g.finaleAnim?.active) return;
       soundEngine.unlock();
 
-      const { jx, jy } = screenToJarCoords(e.clientX, e.clientY);
+      const { cx, cy } = screenToCrucible(e.clientX, e.clientY);
 
-      // Если активен режим бустера «Бомба» — ищем шар под пальцем/курсором и взрываем его
-      if (g.isBombMode) {
-        if (g.bombCharges <= 0) {
-          g.isBombMode = false;
-          setIsBombMode(false);
+      if (g.isChiselMode) {
+        if (g.chiselCharges <= 0) {
+          g.isChiselMode = false;
+          setIsChiselMode(false);
           return;
         }
-        let targetOrb: Orb | null = null;
+
+        let target: GemBody | null = null;
         let minDist = Infinity;
-        for (const orb of g.orbs) {
-          const d = Math.hypot(orb.x - jx, orb.y - jy);
-          if (d <= orb.radius + 18 && d < minDist) {
+        for (const gem of g.gems) {
+          const d = Math.hypot(gem.x - cx, gem.y - cy);
+          if (d <= gem.radius + 18 && d < minDist) {
             minDist = d;
-            targetOrb = orb;
+            target = gem;
           }
         }
-        if (targetOrb) {
-          spawnExplosion(targetOrb.x, targetOrb.y, targetOrb.level, 30);
-          soundEngine.playBomb();
-          g.shakeIntensity = 11;
-          g.orbs = g.orbs.filter((o) => o.id !== targetOrb!.id);
-          const nextBombCharges = Math.max(0, g.bombCharges - 1);
-          g.bombCharges = nextBombCharges;
-          g.isBombMode = false;
-          g.hoveredOrbId = null;
-          setBombCharges(nextBombCharges);
-          setIsBombMode(false);
-          setOrbCount(g.orbs.length);
+
+        if (target) {
+          spawnGemShards(target.x, target.y, target.level, 28);
+          soundEngine.playChisel();
+          g.shakeIntensity = 10;
+          g.gems = g.gems.filter((item) => item.id !== target!.id);
+
+          const nextCharges = Math.max(0, g.chiselCharges - 1);
+          g.chiselCharges = nextCharges;
+          g.isChiselMode = false;
+          g.hoveredGemId = null;
+
+          setChiselCharges(nextCharges);
+          setIsChiselMode(false);
+          setGemCount(g.gems.length);
         }
         return;
       }
 
-      // Обычное прицеливание
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
-      } catch (err) {
-        // Игнорируем возможные ошибки захвата
+      } catch {
+        // Ignore capture errors
       }
       g.isPointerDown = true;
       g.activePointerId = e.pointerId;
-      const r = ORB_LEVELS[g.currentOrbLevel].radius;
-      g.aimX = Math.max(r + 6, Math.min(JAR_WIDTH - r - 6, jx));
+      const r = GEM_TIERS[g.currentLevel].radius;
+      g.aimX = Math.max(r + 6, Math.min(g.arenaW - r - 6, cx));
     },
-    [screenToJarCoords, spawnExplosion]
+    [screenToCrucible, spawnGemShards]
   );
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
       const g = gameRef.current;
-      if (g.isGameOver || g.isTabPaused || g.isAdPaused) return;
-      const { jx, jy } = screenToJarCoords(e.clientX, e.clientY);
+      if (g.screen !== 'PLAYING' || g.isTabPaused || g.isAdPaused || g.finaleAnim?.active) return;
+      const { cx, cy } = screenToCrucible(e.clientX, e.clientY);
 
-      if (g.isBombMode) {
+      if (g.isChiselMode) {
         let hovered: number | null = null;
         let minDist = Infinity;
-        for (const orb of g.orbs) {
-          const d = Math.hypot(orb.x - jx, orb.y - jy);
-          if (d <= orb.radius + 14 && d < minDist) {
+        for (const gem of g.gems) {
+          const d = Math.hypot(gem.x - cx, gem.y - cy);
+          if (d <= gem.radius + 14 && d < minDist) {
             minDist = d;
-            hovered = orb.id;
+            hovered = gem.id;
           }
         }
-        g.hoveredOrbId = hovered;
+        g.hoveredGemId = hovered;
         return;
       }
 
-      // На ПК прицел следует за мышью даже без зажатия, а на смартфонах — при удержании пальца
       if (g.isPointerDown || e.pointerType === 'mouse') {
-        const r = ORB_LEVELS[g.currentOrbLevel].radius;
-        g.aimX = Math.max(r + 6, Math.min(JAR_WIDTH - r - 6, jx));
+        const r = GEM_TIERS[g.currentLevel].radius;
+        g.aimX = Math.max(r + 6, Math.min(g.arenaW - r - 6, cx));
       }
     },
-    [screenToJarCoords]
+    [screenToCrucible]
   );
 
   const handlePointerUp = useCallback(
@@ -1821,44 +1291,49 @@ export default function App() {
       if (!g.isPointerDown) return;
       if (g.activePointerId !== null && e.pointerId !== g.activePointerId) return;
 
-      const { jx } = screenToJarCoords(e.clientX, e.clientY);
-      const r = ORB_LEVELS[g.currentOrbLevel].radius;
-      g.aimX = Math.max(r + 6, Math.min(JAR_WIDTH - r - 6, jx));
       g.isPointerDown = false;
       g.activePointerId = null;
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
 
-      dropCurrentOrb();
+      if (g.screen !== 'PLAYING' || g.isTabPaused || g.isAdPaused || g.isChiselMode || g.finaleAnim?.active) return;
+
+      const { cx } = screenToCrucible(e.clientX, e.clientY);
+      const r = GEM_TIERS[g.currentLevel].radius;
+      g.aimX = Math.max(r + 6, Math.min(g.arenaW - r - 6, cx));
+      performDropAt(g.aimX);
     },
-    [dropCurrentOrb, screenToJarCoords]
+    [performDropAt, screenToCrucible]
   );
 
-  // ==========================================================================
-  // 7. ОСНОВНОЙ ФИЗИЧЕСКИЙ И ГРАФИЧЕСКИЙ ЦИКЛ (60 FPS + DPR RETINA)
-  // ==========================================================================
   useEffect(() => {
-    let animationFrameId: number;
+    let rafId = 0;
     let lastTime = performance.now();
 
-    const updatePhysicsAndRender = (now: number) => {
-      animationFrameId = requestAnimationFrame(updatePhysicsAndRender);
+    const frame = (now: number) => {
+      rafId = requestAnimationFrame(frame);
 
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
-      const dt = Math.min(rawDt, 0.05); // Защита от рывка после сворачивания вкладки
+      const dt = Math.min(rawDt, 0.05);
       const timeSec = now / 1000;
 
       const g = gameRef.current;
-      const canvas = canvasRef.current;
-      if (!canvas) return;
+      const canvas = mainCanvasRef.current;
+      if (!canvas || g.screen === 'TITLE') return;
 
-      // Синхронизация размеров Canvas с учётом devicePixelRatio
       const dpr = window.devicePixelRatio || 1;
-      const cssWidth = canvas.clientWidth;
-      const cssHeight = canvas.clientHeight;
-      if (cssWidth === 0 || cssHeight === 0) return;
+      const cssW = canvas.clientWidth;
+      const cssH = canvas.clientHeight;
+      if (cssW === 0 || cssH === 0) return;
 
-      const targetW = Math.round(cssWidth * dpr);
-      const targetH = Math.round(cssHeight * dpr);
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
       if (canvas.width !== targetW || canvas.height !== targetH) {
         canvas.width = targetW;
         canvas.height = targetH;
@@ -1867,908 +1342,2690 @@ export default function App() {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Вычисляем адаптивный масштаб стакана с сохранением пропорций под смартфон и ПК
-      const padX = 16;
-      const padY = 12;
-      const availW = Math.max(200, cssWidth - padX * 2);
-      const availH = Math.max(240, cssHeight - padY * 2);
-      const scale = Math.min(availW / JAR_WIDTH, availH / JAR_HEIGHT);
-      const jarW = JAR_WIDTH * scale;
-      const jarH = JAR_HEIGHT * scale;
-      const jarX = (cssWidth - jarW) / 2;
-      const jarY = (cssHeight - jarH) / 2;
-      g.jarRect = { x: jarX, y: jarY, w: jarW, h: jarH, scale };
+      const padX = 14;
+      const padY = 10;
+      const availW = Math.max(190, cssW - padX * 2);
+      const availH = Math.max(240, cssH - padY * 2);
+      const scale = Math.min(availW / g.arenaW, availH / g.arenaH);
+      const cW = g.arenaW * scale;
+      const cH = g.arenaH * scale;
+      const cX = (cssW - cW) / 2;
+      const cY = (cssH - cH) / 2;
+      g.crucibleRect = { x: cX, y: cY, w: cW, h: cH, scale };
 
-      // ----------------------------------------------------------------------
-      // ШАГ 1: ОБНОВЛЕНИЕ 2D-ФИЗИКИ (если игра не на паузе и не Game Over)
-      // ----------------------------------------------------------------------
-      if (!g.isTabPaused && !g.isAdPaused && !g.isGameOver) {
-        if (g.dropCooldown > 0) {
-          g.dropCooldown = Math.max(0, g.dropCooldown - dt);
+      if (g.screen === 'PLAYING' && !g.isTabPaused && !g.isAdPaused) {
+        if (g.stage1FlashTimer > 0) {
+          g.stage1FlashTimer = Math.max(0, g.stage1FlashTimer - dt);
         }
 
-        // Таймер комбо-множителя
-        if (g.comboTimer > 0) {
-          g.comboTimer -= dt;
-          if (g.comboTimer <= 0) {
-            g.comboCount = 0;
+        // Advance Stage 1 Cosmic Flip & Widen transition
+        if (g.flipAnim > 0 && g.flipAnim < 1) {
+          g.flipAnim = Math.min(1, g.flipAnim + dt / 1.35);
+          if (g.flipAnim >= 0.5 && !g.flipSwapped) {
+            g.flipSwapped = true;
+            const oldW = g.arenaW;
+            g.arenaW = g.arenaTargetW;
+            g.arenaH = g.arenaTargetH;
+            const ratioX = g.arenaW / oldW;
+            for (const gem of g.gems) {
+              gem.x = Math.max(
+                gem.radius + 4,
+                Math.min(g.arenaW - gem.radius - 4, gem.x * ratioX)
+              );
+              gem.y = Math.min(g.arenaH - gem.radius - 4, gem.y);
+            }
+            const curR = GEM_TIERS[g.currentLevel].radius;
+            g.aimX = Math.max(curR + 6, Math.min(g.arenaW - curR - 6, g.aimX * ratioX));
+          }
+          if (g.flipAnim >= 1) {
+            g.flipAnim = 0;
           }
         }
 
-        // Плавное растворение руки-подсказки после первого сброса
-        if (g.hasDroppedFirstOrb && g.tutorialAlpha > 0) {
-          g.tutorialAlpha = Math.max(0, g.tutorialAlpha - dt * 2.8);
-        } else if (!g.hasDroppedFirstOrb && !g.isPointerDown) {
-          // Пока игрок не тронул экран, рука-подсказка плавно водит шар влево-вправо
-          g.aimX = JAR_WIDTH / 2 + Math.sin(timeSec * 2.1) * (JAR_WIDTH * 0.28);
-        }
-
-        // Затухание тряски камеры
-        if (g.shakeIntensity > 0) {
-          g.shakeIntensity = Math.max(0, g.shakeIntensity - dt * 32);
-        }
-
-        // Пружинная анимация появления/слияния шаров
-        for (const orb of g.orbs) {
-          orb.age += dt;
-          if (orb.scale !== 1 || Math.abs(orb.scaleVel) > 0.001) {
-            const force = (1 - orb.scale) * 140;
-            orb.scaleVel = (orb.scaleVel + force * dt) * Math.pow(0.08, dt);
-            orb.scale += orb.scaleVel * dt;
-            if (Math.abs(1 - orb.scale) < 0.005 && Math.abs(orb.scaleVel) < 0.02) {
-              orb.scale = 1;
-              orb.scaleVel = 0;
-            }
+        // Advance Stage 2 Universe Supernova Cartoon Finale
+        if (g.finaleAnim?.active) {
+          g.finaleAnim.elapsed += dt;
+          if (g.finaleAnim.elapsed >= g.finaleAnim.duration) {
+            g.finaleAnim.active = false;
+            g.screen = 'VICTORY';
+            setScreen('VICTORY');
+            vkPlatform.gameplayStop();
+            syncProfileSave({
+              bestClassic: g.mode === 'classic' ? g.score : undefined,
+              bestTide: g.mode === 'tide' ? g.score : undefined,
+              unlockedMaxLevel: g.unlockedMaxLevel,
+              ordersCompleted: g.ordersCompleted,
+              totalMerges: g.totalMerges,
+            });
           }
-        }
+        } else {
+          if (g.dropCooldown > 0) {
+            g.dropCooldown = Math.max(0, g.dropCooldown - dt);
+          }
 
-        // 8 подшагов физики за кадр для идеальной стабильности без проваливаний
-        const SUB_STEPS = 8;
-        const subDt = dt / SUB_STEPS;
-        const GRAVITY = 1280;
-        const WALL_BOUNCE = 0.28;
-        const FLOOR_BOUNCE = 0.22;
-        const CIRCLE_RESTITUTION = 0.24;
+          if (g.keysHeld.left || g.keysHeld.right) {
+            const r = GEM_TIERS[g.currentLevel].radius;
+            const speed = 320 * dt;
+            if (g.keysHeld.left) g.aimX -= speed;
+            if (g.keysHeld.right) g.aimX += speed;
+            g.aimX = Math.max(r + 6, Math.min(g.arenaW - r - 6, g.aimX));
+          }
 
-        const mergePairs: [Orb, Orb][] = [];
+          if (g.hasDroppedFirst && g.tutorialAlpha > 0) {
+            g.tutorialAlpha = Math.max(0, g.tutorialAlpha - dt * 2.5);
+          } else if (!g.hasDroppedFirst && !g.isPointerDown && !g.keysHeld.left && !g.keysHeld.right) {
+            g.aimX = g.arenaW / 2 + Math.sin(timeSec * 1.9) * (g.arenaW * 0.24);
+          }
 
-        for (let step = 0; step < SUB_STEPS; step++) {
-          // Интеграция скоростей и координат
-          for (const orb of g.orbs) {
-            orb.vy += GRAVITY * subDt;
-            orb.vx *= Math.pow(0.992, subDt * 60);
-            orb.vy *= Math.pow(0.996, subDt * 60);
-            orb.x += orb.vx * subDt;
-            orb.y += orb.vy * subDt;
-            orb.angle += orb.va * subDt;
-            orb.va *= Math.pow(0.95, subDt * 60);
+          if (g.comboTimer > 0) {
+            g.comboTimer -= dt;
+            if (g.comboTimer <= 0) g.comboCount = 0;
+          }
 
-            // Столкновение с левой и правой стенками стакана
-            if (orb.x - orb.radius < 0) {
-              orb.x = orb.radius;
-              if (orb.vx < 0) orb.vx = -orb.vx * WALL_BOUNCE;
-            } else if (orb.x + orb.radius > JAR_WIDTH) {
-              orb.x = JAR_WIDTH - orb.radius;
-              if (orb.vx > 0) orb.vx = -orb.vx * WALL_BOUNCE;
+          if (g.tideTimer > 0) {
+            g.tideTimer = Math.max(0, g.tideTimer - dt);
+            if (g.tideTimer > TIDE_DURATION_SEC - 0.9) {
+              g.shakeIntensity = Math.max(g.shakeIntensity, 7);
             }
+            // Continuously stream solar storm wind ribbons during the active Cosmic Storm
+            if (g.windParticles.length < 75 && Math.random() < 0.72) {
+              const startX = g.tideDir === 1 ? -40 : g.arenaW + 40;
+              g.windParticles.push({
+                x: startX,
+                y: 25 + Math.random() * (g.arenaH - 40),
+                vx: g.tideDir * (520 + Math.random() * 480),
+                vy: (Math.random() - 0.5) * 75,
+                length: 48 + Math.random() * 82,
+                thickness: 1.5 + Math.random() * 2.5,
+                alpha: 0.55 + Math.random() * 0.4,
+                color: Math.random() < 0.45 ? '#5EEAD4' : Math.random() < 0.75 ? '#38BDF8' : '#F472B6',
+                waveOffset: Math.random() * Math.PI * 2,
+              });
+            }
+            if (g.tideTimer === 0) {
+              setTideState((prev) => ({ ...prev, active: false }));
+            }
+          } else if (g.mode === 'tide' && g.windParticles.length < 18 && Math.random() < 0.28) {
+            // Gentle ambient cosmic breeze particles in Mode 2 even between storms
+            const startX = g.tideDir === 1 ? -30 : g.arenaW + 30;
+            g.windParticles.push({
+              x: startX,
+              y: 30 + Math.random() * (g.arenaH - 45),
+              vx: g.tideDir * (95 + Math.random() * 110),
+              vy: (Math.random() - 0.5) * 20,
+              length: 22 + Math.random() * 34,
+              thickness: 1 + Math.random() * 1.1,
+              alpha: 0.2 + Math.random() * 0.25,
+              color: Math.random() < 0.5 ? '#2DD4BF' : '#38BDF8',
+              waveOffset: Math.random() * Math.PI * 2,
+            });
+          }
 
-            // Столкновение с дном стакана
-            if (orb.y + orb.radius > JAR_HEIGHT) {
-              orb.y = JAR_HEIGHT - orb.radius;
-              if (orb.vy > 0) {
-                orb.vy = -orb.vy * FLOOR_BOUNCE;
+          if (g.shakeIntensity > 0) {
+            g.shakeIntensity = Math.max(0, g.shakeIntensity - dt * 28);
+          }
+
+          for (const gem of g.gems) {
+            gem.age += dt;
+            if (gem.scale !== 1 || Math.abs(gem.scaleVel) > 0.001) {
+              const spring = (1 - gem.scale) * 145;
+              gem.scaleVel = (gem.scaleVel + spring * dt) * Math.pow(0.08, dt);
+              gem.scale += gem.scaleVel * dt;
+              if (Math.abs(1 - gem.scale) < 0.005 && Math.abs(gem.scaleVel) < 0.02) {
+                gem.scale = 1;
+                gem.scaleVel = 0;
               }
-              // Трение качения по дну
-              orb.vx *= Math.pow(0.84, subDt * 60);
-              orb.va = orb.vx / Math.max(10, orb.radius);
             }
           }
 
-          // Разрешение столкновений шаров друг с другом
-          const len = g.orbs.length;
-          for (let i = 0; i < len; i++) {
-            const a = g.orbs[i];
-            if (a.mergedFlag) continue;
+          const SUB_STEPS = 8;
+          const subDt = dt / SUB_STEPS;
+          const GRAVITY_Y = 1280;
+          const stormGust =
+            g.mode === 'tide' && g.tideTimer > 0
+              ? g.tideDir * (480 + 180 * Math.sin(timeSec * 9.5))
+              : 0;
+          const GRAVITY_X = stormGust;
+          const WALL_BOUNCE = 0.26;
+          const FLOOR_BOUNCE = 0.2;
+          const RESTITUTION = 0.22;
 
-            for (let j = i + 1; j < len; j++) {
-              const b = g.orbs[j];
-              if (b.mergedFlag) continue;
+          const merges: Array<[GemBody, GemBody]> = [];
 
-              const dx = b.x - a.x;
-              const dy = b.y - a.y;
-              const minDist = a.radius + b.radius;
-              const distSq = dx * dx + dy * dy;
+          for (let step = 0; step < SUB_STEPS; step++) {
+            for (const gem of g.gems) {
+              const windWaveY =
+                g.mode === 'tide' && g.tideTimer > 0
+                  ? Math.sin(timeSec * 10 + gem.x * 0.03) * 135
+                  : 0;
+              gem.vx += GRAVITY_X * subDt;
+              gem.vy += (GRAVITY_Y + windWaveY) * subDt;
+              gem.vx *= Math.pow(0.992, subDt * 60);
+              gem.vy *= Math.pow(0.996, subDt * 60);
+              gem.x += gem.vx * subDt;
+              gem.y += gem.vy * subDt;
+              gem.angle += gem.va * subDt;
+              gem.va *= Math.pow(0.95, subDt * 60);
 
-              if (distSq < minDist * minDist) {
-                // Если уровни одинаковые — регистрируем слияние!
-                if (a.level === b.level) {
-                  a.mergedFlag = true;
-                  b.mergedFlag = true;
-                  mergePairs.push([a, b]);
-                  break;
-                }
+              if (gem.x - gem.radius < 0) {
+                gem.x = gem.radius;
+                if (gem.vx < 0) gem.vx = -gem.vx * WALL_BOUNCE;
+              } else if (gem.x + gem.radius > g.arenaW) {
+                gem.x = g.arenaW - gem.radius;
+                if (gem.vx > 0) gem.vx = -gem.vx * WALL_BOUNCE;
+              }
 
-                const dist = Math.sqrt(distSq) || 0.001;
-                const nx = dx / dist;
-                const ny = dy / dist;
-                const overlap = minDist - dist;
+              if (gem.y + gem.radius > g.arenaH) {
+                gem.y = g.arenaH - gem.radius;
+                if (gem.vy > 0) gem.vy = -gem.vy * FLOOR_BOUNCE;
+                gem.vx *= Math.pow(0.84, subDt * 60);
+                gem.va = gem.vx / Math.max(10, gem.radius);
+              }
+            }
 
-                const totalMass = a.mass + b.mass;
-                const ratioA = b.mass / totalMass;
-                const ratioB = a.mass / totalMass;
+            const len = g.gems.length;
+            for (let i = 0; i < len; i++) {
+              const a = g.gems[i];
+              if (a.mergedFlag) continue;
 
-                // Позиционная коррекция (чтобы шары не проваливались друг в друга)
-                const slop = 0.85;
-                a.x -= nx * overlap * ratioA * slop;
-                a.y -= ny * overlap * ratioA * slop;
-                b.x += nx * overlap * ratioB * slop;
-                b.y += ny * overlap * ratioB * slop;
+              for (let j = i + 1; j < len; j++) {
+                const b = g.gems[j];
+                if (b.mergedFlag) continue;
 
-                // Упругий импульс скорости
-                const rvx = b.vx - a.vx;
-                const rvy = b.vy - a.vy;
-                const velAlongNormal = rvx * nx + rvy * ny;
+                const dx = b.x - a.x;
+                const dy = b.y - a.y;
+                const minDist = a.radius + b.radius;
+                const distSq = dx * dx + dy * dy;
 
-                if (velAlongNormal < 0) {
-                  const jImpulse = (-(1 + CIRCLE_RESTITUTION) * velAlongNormal) / (1 / a.mass + 1 / b.mass);
-                  const ix = jImpulse * nx;
-                  const iy = jImpulse * ny;
+                if (distSq < minDist * minDist) {
+                  if (a.level === b.level) {
+                    a.mergedFlag = true;
+                    b.mergedFlag = true;
+                    merges.push([a, b]);
+                    break;
+                  }
 
-                  a.vx -= ix / a.mass;
-                  a.vy -= iy / a.mass;
-                  b.vx += ix / b.mass;
-                  b.vy += iy / b.mass;
+                  const dist = Math.sqrt(distSq) || 0.001;
+                  const nx = dx / dist;
+                  const ny = dy / dist;
+                  const overlap = minDist - dist;
 
-                  // Лёгкое касательное вращение
-                  const tx = -ny;
-                  const ty = nx;
-                  const tangentSpeed = rvx * tx + rvy * ty;
-                  a.va -= (tangentSpeed * 0.12) / a.radius;
-                  b.va += (tangentSpeed * 0.12) / b.radius;
+                  const totalMass = a.mass + b.mass;
+                  const ratioA = b.mass / totalMass;
+                  const ratioB = a.mass / totalMass;
+                  const slop = 0.85;
 
-                  // Тихий звук удара на первом подшаге при высокой скорости
-                  if (step === 0 && Math.abs(velAlongNormal) > 210) {
-                    soundEngine.playBounce(Math.min(1, Math.abs(velAlongNormal) / 600));
+                  a.x -= nx * overlap * ratioA * slop;
+                  a.y -= ny * overlap * ratioA * slop;
+                  b.x += nx * overlap * ratioB * slop;
+                  b.y += ny * overlap * ratioB * slop;
+
+                  const rvx = b.vx - a.vx;
+                  const rvy = b.vy - a.vy;
+                  const velAlong = rvx * nx + rvy * ny;
+
+                  if (velAlong < 0) {
+                    const jImp = (-(1 + RESTITUTION) * velAlong) / (1 / a.mass + 1 / b.mass);
+                    const ix = jImp * nx;
+                    const iy = jImp * ny;
+                    a.vx -= ix / a.mass;
+                    a.vy -= iy / a.mass;
+                    b.vx += ix / b.mass;
+                    b.vy += iy / b.mass;
+
+                    const tx = -ny;
+                    const ty = nx;
+                    const tanVel = rvx * tx + rvy * ty;
+                    a.va -= (tanVel * 0.12) / a.radius;
+                    b.va += (tanVel * 0.12) / b.radius;
+
+                    if (step === 0 && Math.abs(velAlong) > 220) {
+                      soundEngine.playClink(Math.min(1, Math.abs(velAlong) / 620));
+                    }
                   }
                 }
               }
             }
           }
-        }
 
-        // Обработка всех слияний, произошедших на этом кадре
-        if (mergePairs.length > 0) {
-          g.orbs = g.orbs.filter((o) => !o.mergedFlag);
+          if (merges.length > 0) {
+            g.gems = g.gems.filter((gem) => !gem.mergedFlag);
 
-          for (const [a, b] of mergePairs) {
-            const mx = (a.x + b.x) / 2;
-            const my = (a.y + b.y) / 2;
+            let newlyUnlocked = false;
+            let orderCompletedThisTick = false;
 
-            g.comboCount = g.comboTimer > 0 ? g.comboCount + 1 : 1;
-            g.comboTimer = 2.4;
+            for (const [a, b] of merges) {
+              const mx = (a.x + b.x) / 2;
+              const my = (a.y + b.y) / 2;
+              const gildedMult = a.isGilded || b.isGilded ? 2 : 1;
 
-            if (a.level < ORB_LEVELS.length - 1) {
-              // Эволюция в шар следующего уровня
-              const nextLvl = a.level + 1;
-              const spec = ORB_LEVELS[nextLvl];
-              const clampedX = Math.max(spec.radius, Math.min(JAR_WIDTH - spec.radius, mx));
-              const clampedY = Math.min(JAR_HEIGHT - spec.radius, my);
+              g.comboCount = g.comboTimer > 0 ? g.comboCount + 1 : 1;
+              g.comboTimer = 2.4;
+              g.totalMerges += 1;
+              g.sessionMerges += 1;
 
-              g.orbs.push({
-                id: g.nextId++,
-                level: nextLvl,
-                x: clampedX,
-                y: clampedY,
-                vx: (a.vx + b.vx) * 0.35,
-                vy: Math.min(0, (a.vy + b.vy) * 0.35) - 55,
-                radius: spec.radius,
-                mass: spec.radius * spec.radius,
-                angle: (a.angle + b.angle) * 0.5,
-                va: (Math.random() - 0.5) * 2.5,
-                scale: 0.55,
-                scaleVel: 6.5,
-                age: 0.8,
-                blinkPhase: Math.random() * 10,
-                mergedFlag: false,
-              });
+              if (a.level < GEM_TIERS.length - 1) {
+                const nextLvl = a.level + 1;
+                const spec = GEM_TIERS[nextLvl];
+                const cx = Math.max(spec.radius, Math.min(g.arenaW - spec.radius, mx));
+                const cy = Math.min(g.arenaH - spec.radius, my);
 
-              // Раздвигаем соседние шары мягкой волной при рождении более крупного ядра
-              for (const other of g.orbs) {
-                const dx = other.x - clampedX;
-                const dy = other.y - clampedY;
-                const d = Math.hypot(dx, dy);
-                if (d > 0.1 && d < spec.radius * 2.4) {
-                  const push = ((spec.radius * 2.4 - d) / (spec.radius * 2.4)) * 125;
-                  other.vx += (dx / d) * push;
-                  other.vy += (dy / d) * push - 20;
+                g.gems.push({
+                  id: g.nextId++,
+                  level: nextLvl,
+                  x: cx,
+                  y: cy,
+                  vx: (a.vx + b.vx) * 0.35,
+                  vy: Math.min(0, (a.vy + b.vy) * 0.35) - 52,
+                  radius: spec.radius,
+                  mass: spec.radius * spec.radius,
+                  angle: (a.angle + b.angle) * 0.5,
+                  va: (Math.random() - 0.5) * 2.2,
+                  scale: 0.56,
+                  scaleVel: 6.4,
+                  age: 0.8,
+                  isGilded: false,
+                  mergedFlag: false,
+                });
+
+                for (const other of g.gems) {
+                  const dx = other.x - cx;
+                  const dy = other.y - cy;
+                  const d = Math.hypot(dx, dy);
+                  if (d > 0.1 && d < spec.radius * 2.3) {
+                    const push = ((spec.radius * 2.3 - d) / (spec.radius * 2.3)) * 118;
+                    other.vx += (dx / d) * push;
+                    other.vy += (dy / d) * push - 18;
+                  }
                 }
+
+                const earned = Math.round(spec.points * (1 + (g.comboCount - 1) * 0.35) * gildedMult);
+                addScore(earned);
+
+                if (nextLvl > g.unlockedMaxLevel) {
+                  g.unlockedMaxLevel = nextLvl;
+                  newlyUnlocked = true;
+                }
+
+                spawnGemShards(cx, cy, nextLvl, 16 + nextLvl * 2);
+                soundEngine.playMerge(nextLvl, g.comboCount);
+                vkPlatform.tapticImpact(nextLvl >= 6 ? 'medium' : 'light');
+                g.shakeIntensity = Math.min(12, 2.5 + nextLvl * 0.85);
+                g.surgePercent = Math.min(100, g.surgePercent + 8);
+
+                const order = g.activeOrder;
+                if (order.kind === 'merge_tier' && nextLvl === order.targetLevel) {
+                  order.progress += 1;
+                } else if (order.kind === 'combo_chain' && g.comboCount >= order.targetCount) {
+                  order.progress = order.targetCount;
+                }
+
+                if (order.progress >= order.targetCount) {
+                  orderCompletedThisTick = true;
+                  g.ordersCompleted += 1;
+                  addScore(order.bonusPoints);
+                  g.surgePercent = Math.min(100, g.surgePercent + order.surgeGain);
+                  soundEngine.playOrderComplete();
+                  vkPlatform.tapticNotification('success');
+                  g.badges.push({
+                    x: g.arenaW / 2,
+                    y: OVERFLOW_Y + 46,
+                    vy: -36,
+                    text: `${TEXTS[lang].orderDone} +${order.bonusPoints}`,
+                    color: g.supernovaStage >= 1 ? '#FEF08A' : '#B45309',
+                    alpha: 1,
+                    scale: 1.05,
+                    life: 0,
+                    maxLife: 1.35,
+                  });
+                  g.activeOrder = createOrder(g.ordersCompleted, g.unlockedMaxLevel, g.orderSeq++);
+                }
+
+                g.badges.push({
+                  x: cx,
+                  y: cy - spec.radius * 0.4,
+                  vy: -58,
+                  text: gildedMult > 1 ? `+${earned} (×2)` : `+${earned}`,
+                  subText: g.comboCount > 1 ? `${TEXTS[lang].combo} ×${g.comboCount}` : undefined,
+                  color: g.supernovaStage >= 1 ? '#FEF08A' : spec.rimHex,
+                  alpha: 1,
+                  scale: g.comboCount > 1 ? 1.12 : 1,
+                  life: 0,
+                  maxLife: 0.92,
+                });
+              } else if (g.supernovaStage === 0) {
+                // Stage 1 Supernova: transform arena to Cosmic mode without removing gems
+                const crownSpec = GEM_TIERS[GEM_TIERS.length - 1];
+                const bonus = 5000 * g.comboCount * gildedMult;
+                addScore(bonus);
+                if (GEM_TIERS.length - 1 > g.unlockedMaxLevel) {
+                  g.unlockedMaxLevel = GEM_TIERS.length - 1;
+                  newlyUnlocked = true;
+                }
+
+                g.supernovaStage = 1;
+                setIsCosmicArena(true);
+                g.arenaTargetW = COSMIC_CRUCIBLE_W;
+                g.arenaTargetH = COSMIC_CRUCIBLE_H;
+                g.flipAnim = 0.001;
+                g.flipSwapped = false;
+                g.stage1FlashTimer = 2.1;
+                g.overflowTimer = 0;
+                g.shakeIntensity = 26;
+                soundEngine.playSupernovaStage1();
+                vkPlatform.tapticImpact('heavy');
+
+                const cx = Math.max(crownSpec.radius, Math.min(g.arenaW - crownSpec.radius, mx));
+                const cy = Math.min(g.arenaH - crownSpec.radius, my);
+
+                // Keep the merged Cosmic Imperial Crown Diamond on the board (nothing vanishes!)
+                g.gems.push({
+                  id: g.nextId++,
+                  level: GEM_TIERS.length - 1,
+                  x: cx,
+                  y: cy,
+                  vx: (a.vx + b.vx) * 0.25,
+                  vy: -85,
+                  radius: crownSpec.radius,
+                  mass: crownSpec.radius * crownSpec.radius,
+                  angle: (a.angle + b.angle) * 0.5,
+                  va: (Math.random() - 0.5) * 2,
+                  scale: 0.45,
+                  scaleVel: 8.5,
+                  age: 0.8,
+                  isGilded: true,
+                  mergedFlag: false,
+                });
+
+                // Soft outward supernova bounce wave (non-destructive)
+                for (const other of g.gems) {
+                  const dx = other.x - cx;
+                  const dy = other.y - cy;
+                  const d = Math.hypot(dx, dy);
+                  if (d > 1 && d < 280) {
+                    const push = ((280 - d) / 280) * 180;
+                    other.vx += (dx / d) * push;
+                    other.vy += (dy / d) * push - 65;
+                  }
+                }
+
+                // Multi-ring cosmic shockwaves & 85 star shards
+                const waveColors =
+                  g.mode === 'tide'
+                    ? ['#5EEAD4', '#38BDF8', '#F472B6', '#FFFFFF']
+                    : ['#FEF08A', '#67E8F9', '#E879F9', '#FFFFFF'];
+                waveColors.forEach((col, rIdx) => {
+                  g.ripples.push({
+                    x: cx,
+                    y: cy,
+                    radius: 24 + rIdx * 14,
+                    maxRadius: 340 + rIdx * 75,
+                    color: col,
+                    alpha: 0.95 - rIdx * 0.12,
+                    lineWidth: 5 - rIdx * 0.8,
+                  });
+                });
+                spawnGemShards(cx, cy, 10, 75);
+                g.surgePercent = 100;
+
+                g.badges.push({
+                  x: g.arenaW / 2,
+                  y: g.arenaH * 0.34,
+                  vy: -42,
+                  text:
+                    g.mode === 'tide'
+                      ? TEXTS[lang].supernovaStage1StormBanner
+                      : TEXTS[lang].supernovaStage1Banner,
+                  subText: `+${bonus}`,
+                  color: g.mode === 'tide' ? '#5EEAD4' : '#FEF08A',
+                  alpha: 1,
+                  scale: 1.24,
+                  life: 0,
+                  maxLife: 1.9,
+                });
+              } else if (!g.finaleAnim?.active) {
+                // Stage 2 Universe Supernova Finale
+                const bonus = 25000 * g.comboCount * gildedMult;
+                addScore(bonus);
+                soundEngine.playUniverseFinale();
+                vkPlatform.tapticImpact('heavy');
+                vkPlatform.tapticNotification('success');
+                g.shakeIntensity = 28;
+                g.overflowTimer = 0;
+                g.supernovaStage = 2;
+                g.isChiselMode = false;
+                setIsChiselMode(false);
+                g.finaleAnim = {
+                  active: true,
+                  elapsed: 0,
+                  duration: 4.3,
+                  originX: mx,
+                  originY: my,
+                  gemA: { x: a.x, y: a.y, angle: a.angle },
+                  gemB: { x: b.x, y: b.y, angle: b.angle },
+                };
+                spawnGemShards(mx, my, 10, 95);
+                g.badges.push({
+                  x: g.arenaW / 2,
+                  y: g.arenaH * 0.25,
+                  vy: -30,
+                  text:
+                    g.mode === 'tide'
+                      ? TEXTS[lang].supernovaFinaleStormBanner
+                      : TEXTS[lang].supernovaFinaleBanner,
+                  subText: `+${bonus}`,
+                  color: g.mode === 'tide' ? '#5EEAD4' : '#FEF08A',
+                  alpha: 1,
+                  scale: 1.3,
+                  life: 0,
+                  maxLife: 2.2,
+                });
               }
+            }
 
-              const earnedPoints = Math.round(spec.points * (1 + (g.comboCount - 1) * 0.35));
-              addScore(earnedPoints);
+            setSurgePercent(g.surgePercent);
+            setActiveOrder({ ...g.activeOrder });
+            setGemCount(g.gems.length);
 
-              if (nextLvl > g.unlockedMaxLevel) {
-                g.unlockedMaxLevel = nextLvl;
-                setUnlockedMaxLevel(nextLvl);
-              }
-
-              spawnExplosion(clampedX, clampedY, nextLvl, 20 + nextLvl * 2);
-              soundEngine.playMerge(nextLvl, g.comboCount);
-              g.shakeIntensity = Math.min(14, 3 + nextLvl * 0.9);
-
-              g.floatingTexts.push({
-                x: clampedX,
-                y: clampedY - spec.radius * 0.4,
-                vy: -62,
-                text: `+${earnedPoints}`,
-                subText: g.comboCount > 1 ? `${I18N[lang].combo} x${g.comboCount}!` : undefined,
-                color: spec.colorCore,
-                alpha: 1,
-                scale: g.comboCount > 1 ? 1.18 : 1,
-                life: 0,
-                maxLife: 0.95,
-              });
-            } else {
-              // СЛИЯНИЕ ДВУХ СФЕР 11-ГО УРОВНЯ -> ВЗРЫВ СВЕРХНОВОЙ С ОЧИСТКОЙ СОСЕДЕЙ!
-              const supernovaBonus = 5000 * g.comboCount;
-              addScore(supernovaBonus);
-              soundEngine.playSupernova();
-              g.shakeIntensity = 22;
-
-              spawnExplosion(mx, my, 10, 64);
-
-              // Очищаем до 5 ближайших соседних шаров в радиусе взрыва
-              const blastRadius = 215;
-              const neighbors = g.orbs
-                .map((o) => ({ orb: o, dist: Math.hypot(o.x - mx, o.y - my) }))
-                .filter((item) => item.dist <= blastRadius)
-                .sort((x, y) => x.dist - y.dist)
-                .slice(0, 5);
-
-              const clearedIds = new Set(neighbors.map((n) => n.orb.id));
-              neighbors.forEach((n) => spawnExplosion(n.orb.x, n.orb.y, n.orb.level, 16));
-              g.orbs = g.orbs.filter((o) => !clearedIds.has(o.id));
-
-              g.floatingTexts.push({
-                x: mx,
-                y: my,
-                vy: -75,
-                text: `${I18N[lang].supernova} +${supernovaBonus}`,
-                color: '#FEF08A',
-                alpha: 1,
-                scale: 1.35,
-                life: 0,
-                maxLife: 1.45,
+            if (newlyUnlocked || orderCompletedThisTick || g.totalMerges % 10 === 0) {
+              syncProfileSave({
+                bestClassic: g.bestClassic,
+                bestTide: g.bestTide,
+                unlockedMaxLevel: g.unlockedMaxLevel,
+                ordersCompleted: g.ordersCompleted,
+                totalMerges: g.totalMerges,
               });
             }
           }
 
-          setOrbCount(g.orbs.length);
-        }
+          let overLine = false;
+          if (g.flipAnim === 0 && g.stage1FlashTimer <= 0.4) {
+            for (const gem of g.gems) {
+              if (gem.age > 0.65 && gem.y - gem.radius < OVERFLOW_Y) {
+                overLine = true;
+                break;
+              }
+            }
+          }
 
-        // Проверка красной пунктирной линии переполнения (2.5 секунды)
-        let anyOrbOverLine = false;
-        for (const orb of g.orbs) {
-          // Учитываем только шары, которые уже были сброшены больше 0.65 сек назад
-          if (orb.age > 0.65 && orb.y - orb.radius < OVERFLOW_LINE_Y) {
-            anyOrbOverLine = true;
-            break;
+          if (overLine) {
+            g.overflowTimer += dt;
+            const bucket = Math.floor(g.overflowTimer * 2.4);
+            if (bucket > g.lastTickBucket) {
+              g.lastTickBucket = bucket;
+              soundEngine.playDangerTick(Math.min(1, g.overflowTimer / OVERFLOW_SECONDS));
+            }
+            if (g.overflowTimer >= OVERFLOW_SECONDS) {
+              g.screen = 'GAME_OVER';
+              setScreen('GAME_OVER');
+              soundEngine.playGameOver();
+              vkPlatform.gameplayStop();
+              syncProfileSave({
+                bestClassic: g.mode === 'classic' ? g.score : undefined,
+                bestTide: g.mode === 'tide' ? g.score : undefined,
+                unlockedMaxLevel: g.unlockedMaxLevel,
+                ordersCompleted: g.ordersCompleted,
+                totalMerges: g.totalMerges,
+              });
+            }
+          } else {
+            g.overflowTimer = Math.max(0, g.overflowTimer - dt * 2.2);
+            if (g.overflowTimer === 0) g.lastTickBucket = 0;
           }
         }
 
-        if (anyOrbOverLine) {
-          g.overflowTimer += dt;
-          const tickIndex = Math.floor(g.overflowTimer * 2.5);
-          if (tickIndex > g.lastTickSecond) {
-            g.lastTickSecond = tickIndex;
-            soundEngine.playDangerTick(Math.min(1, g.overflowTimer / OVERFLOW_LIMIT_SECONDS));
-          }
-
-          if (g.overflowTimer >= OVERFLOW_LIMIT_SECONDS) {
-            g.isGameOver = true;
-            setIsGameOver(true);
-            soundEngine.playGameOver();
-            window.PlatformSDK.gameplayStop();
-          }
-        } else {
-          g.overflowTimer = Math.max(0, g.overflowTimer - dt * 2.2);
-          if (g.overflowTimer === 0) g.lastTickSecond = 0;
-        }
-
-        // Обновление частиц
         for (let i = g.particles.length - 1; i >= 0; i--) {
           const p = g.particles[i];
           p.x += p.vx * dt;
           p.y += p.vy * dt;
-          p.vy += 360 * dt;
+          p.vy += (g.supernovaStage >= 1 ? 140 : 360) * dt;
+          p.rot += p.vrot * dt;
           p.alpha -= p.decay * dt;
-          if (p.alpha <= 0) {
-            g.particles.splice(i, 1);
-          }
+          if (p.alpha <= 0) g.particles.splice(i, 1);
         }
 
-        // Обновление ударных волн
-        for (let i = g.shockwaves.length - 1; i >= 0; i--) {
-          const sw = g.shockwaves[i];
-          sw.radius += (sw.maxRadius - sw.radius) * Math.min(1, dt * 12);
-          sw.alpha -= dt * 2.3;
-          if (sw.alpha <= 0) {
-            g.shockwaves.splice(i, 1);
-          }
+        for (let i = g.ripples.length - 1; i >= 0; i--) {
+          const r = g.ripples[i];
+          r.radius += (r.maxRadius - r.radius) * Math.min(1, dt * 8.5);
+          r.alpha -= dt * 1.45;
+          if (r.alpha <= 0) g.ripples.splice(i, 1);
         }
 
-        // Обновление всплывающего текста очков и комбо
-        for (let i = g.floatingTexts.length - 1; i >= 0; i--) {
-          const ft = g.floatingTexts[i];
-          ft.life += dt;
-          ft.y += ft.vy * dt;
-          ft.vy *= 0.94;
-          ft.alpha = Math.max(0, 1 - Math.pow(ft.life / ft.maxLife, 1.8));
-          if (ft.life >= ft.maxLife) {
-            g.floatingTexts.splice(i, 1);
+        for (let i = g.badges.length - 1; i >= 0; i--) {
+          const b = g.badges[i];
+          b.life += dt;
+          b.y += b.vy * dt;
+          b.vy *= 0.94;
+          b.alpha = Math.max(0, 1 - Math.pow(b.life / b.maxLife, 1.8));
+          if (b.life >= b.maxLife) g.badges.splice(i, 1);
+        }
+
+        for (let i = g.windParticles.length - 1; i >= 0; i--) {
+          const wp = g.windParticles[i];
+          wp.x += wp.vx * dt;
+          wp.y += (wp.vy + Math.sin(timeSec * 8 + wp.waveOffset) * 38) * dt;
+          if (wp.x < -160 || wp.x > g.arenaW + 160) {
+            g.windParticles.splice(i, 1);
           }
         }
       }
 
-      // ----------------------------------------------------------------------
-      // ШАГ 2: РЕНДЕРИНГ СЦЕНЫ НА CANVAS С УЧЁТОМ DPR
-      // ----------------------------------------------------------------------
+      // Render arena canvas
+      const isCosmic = g.supernovaStage >= 1;
+      const isStormMode = g.mode === 'tide';
+      const isStormActive = isStormMode && g.tideTimer > 0;
       ctx.save();
       ctx.scale(dpr, dpr);
-      ctx.clearRect(0, 0, cssWidth, cssHeight);
+      ctx.clearRect(0, 0, cssW, cssH);
 
-      // Фоновые звёзды глубокого космоса
-      for (const star of g.stars) {
-        const twinkle = 0.25 + 0.55 * Math.sin(timeSec * 1.6 + star.phase);
-        ctx.fillStyle = `rgba(148, 163, 184, ${twinkle})`;
-        ctx.beginPath();
-        ctx.arc(star.x * cssWidth, star.y * cssHeight, star.r, 0, Math.PI * 2);
-        ctx.fill();
+      // Ambient space backdrop for Cosmic Storm mode and Supernova phase
+      if (isStormMode || isCosmic) {
+        const bgGrad = ctx.createRadialGradient(
+          cssW * 0.5,
+          cssH * 0.45,
+          20,
+          cssW * 0.5,
+          cssH * 0.5,
+          Math.max(cssW, cssH) * 0.78
+        );
+        if (isStormMode) {
+          bgGrad.addColorStop(0, isCosmic ? '#0F3B4A' : '#082A38');
+          bgGrad.addColorStop(0.52, isCosmic ? '#1A114A' : '#071D34');
+          bgGrad.addColorStop(1, '#020714');
+        } else {
+          bgGrad.addColorStop(0, '#1E1148');
+          bgGrad.addColorStop(0.55, '#0F1035');
+          bgGrad.addColorStop(1, '#050718');
+        }
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, cssW, cssH);
+
+        // Mode 2 Flowing Aurora Borealis Ribbons in outer sky
+        if (isStormMode) {
+          ctx.save();
+          for (let band = 0; band < 3; band++) {
+            const by = cssH * (0.2 + band * 0.28);
+            const grad = ctx.createLinearGradient(0, by - 60, cssW, by + 60);
+            grad.addColorStop(0, 'rgba(45, 212, 191, 0)');
+            grad.addColorStop(0.35, band === 1 ? 'rgba(244, 114, 182, 0.14)' : 'rgba(45, 212, 191, 0.16)');
+            grad.addColorStop(0.7, 'rgba(56, 189, 248, 0.15)');
+            grad.addColorStop(1, 'rgba(99, 102, 241, 0)');
+            ctx.strokeStyle = grad;
+            ctx.lineWidth = isStormActive ? 46 : 32;
+            ctx.beginPath();
+            ctx.moveTo(0, by + Math.sin(timeSec * 0.9 + band) * 32);
+            ctx.bezierCurveTo(
+              cssW * 0.33,
+              by - Math.cos(timeSec * 1.2 + band * 1.4) * 58,
+              cssW * 0.66,
+              by + Math.sin(timeSec * 1.1 + band * 2.1) * 58,
+              cssW,
+              by - Math.cos(timeSec * 0.8 + band) * 32
+            );
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // Starlight field: Mode 2 uses pulsing Aurora Pulsar Stars with cross-flares!
+        for (let idx = 0; idx < STARFIELD_SEEDS.length; idx++) {
+          const st = STARFIELD_SEEDS[idx];
+          const tw = 0.35 + 0.65 * Math.abs(Math.sin(timeSec * st.speed * (isStormMode ? 1.35 : 1) + st.phase));
+          const sx = st.nx * cssW;
+          const sy = st.ny * cssH;
+          ctx.globalAlpha = tw;
+          const starCol = isStormMode
+            ? idx % 4 === 0
+              ? '#5EEAD4'
+              : idx % 4 === 1
+              ? '#38BDF8'
+              : idx % 4 === 2
+              ? '#F472B6'
+              : '#FFFFFF'
+            : st.color;
+          ctx.fillStyle = starCol;
+          ctx.beginPath();
+          ctx.arc(sx, sy, st.size * (isStormMode ? 1.25 : 1.1), 0, Math.PI * 2);
+          ctx.fill();
+
+          // Cross-flare pulsar glow on Mode 2 stars
+          if (isStormMode && idx % 5 === 0) {
+            const flareR = st.size * (3.6 + 1.4 * Math.sin(timeSec * 4 + st.phase));
+            ctx.strokeStyle = starCol;
+            ctx.lineWidth = 0.9;
+            ctx.beginPath();
+            ctx.moveTo(sx - flareR, sy);
+            ctx.lineTo(sx + flareR, sy);
+            ctx.moveTo(sx, sy - flareR);
+            ctx.lineTo(sx, sy + flareR);
+            ctx.stroke();
+          }
+        }
+        ctx.globalAlpha = 1;
+      } else {
+        // Subtle sunlit atmosphere behind the glass jar in Sunny Realm
+        const sunGlow = ctx.createRadialGradient(
+          cssW * 0.82,
+          cssH * 0.14,
+          12,
+          cssW * 0.82,
+          cssH * 0.14,
+          Math.max(cssW, cssH) * 0.58
+        );
+        sunGlow.addColorStop(0, 'rgba(253, 224, 71, 0.18)');
+        sunGlow.addColorStop(0.45, 'rgba(251, 191, 36, 0.07)');
+        sunGlow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+        ctx.fillStyle = sunGlow;
+        ctx.fillRect(0, 0, cssW, cssH);
+
+        // Soft diagonal sunbeams
+        ctx.save();
+        for (let r = 0; r < 3; r++) {
+          const offset = Math.sin(timeSec * 0.35 + r * 1.4) * 18;
+          const beamGrad = ctx.createLinearGradient(cssW * (0.45 + r * 0.18), 0, cssW * (0.1 + r * 0.15), cssH);
+          beamGrad.addColorStop(0, 'rgba(255, 251, 235, 0.26)');
+          beamGrad.addColorStop(1, 'rgba(255, 251, 235, 0)');
+          ctx.fillStyle = beamGrad;
+          ctx.beginPath();
+          ctx.moveTo(cssW * (0.42 + r * 0.18) + offset, 0);
+          ctx.lineTo(cssW * (0.52 + r * 0.18) + offset, 0);
+          ctx.lineTo(cssW * (0.2 + r * 0.18) + offset, cssH);
+          ctx.lineTo(cssW * (0.04 + r * 0.18) + offset, cssH);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
       }
 
-      // Переходим в систему координат игрового стакана + тряска камеры (screen shake)
-      const shakeX = g.shakeIntensity > 0 ? (Math.random() - 0.5) * g.shakeIntensity : 0;
+      const stormSwayOffset = isStormActive
+        ? g.tideDir * Math.sin((1 - g.tideTimer / TIDE_DURATION_SEC) * Math.PI) * 9
+        : 0;
+      const stormSwayAngle = isStormActive
+        ? g.tideDir * Math.sin(timeSec * 4.5) * 0.016
+        : 0;
+      const shakeX = (g.shakeIntensity > 0 ? (Math.random() - 0.5) * g.shakeIntensity : 0) + stormSwayOffset;
       const shakeY = g.shakeIntensity > 0 ? (Math.random() - 0.5) * g.shakeIntensity : 0;
+      const flipScaleX = g.flipAnim > 0 ? Math.max(0.06, Math.abs(Math.cos(g.flipAnim * Math.PI))) : 1;
 
       ctx.save();
-      ctx.translate(jarX + shakeX, jarY + shakeY);
-      ctx.scale(scale, scale);
+      ctx.translate(cX + cW / 2 + shakeX, cY + shakeY);
+      ctx.rotate(stormSwayAngle);
+      ctx.scale(scale * flipScaleX, scale);
+      ctx.translate(-g.arenaW / 2, 0);
 
-      // 1. Внутренняя подложка стакана (полупрозрачное космическое стекло)
-      const jarBgGrad = ctx.createLinearGradient(0, 0, 0, JAR_HEIGHT);
-      jarBgGrad.addColorStop(0, 'rgba(15, 23, 42, 0.35)');
-      jarBgGrad.addColorStop(0.16, 'rgba(15, 23, 42, 0.68)');
-      jarBgGrad.addColorStop(1, 'rgba(9, 14, 28, 0.88)');
+      // Vessel / Cosmic Chamber body fill
+      const vesselGrad = ctx.createLinearGradient(0, 0, 0, g.arenaH);
+      if (isStormMode) {
+        vesselGrad.addColorStop(0, isCosmic ? 'rgba(13, 56, 72, 0.78)' : 'rgba(8, 36, 54, 0.8)');
+        vesselGrad.addColorStop(0.5, isCosmic ? 'rgba(20, 24, 72, 0.88)' : 'rgba(10, 26, 62, 0.88)');
+        vesselGrad.addColorStop(1, isCosmic ? 'rgba(28, 12, 58, 0.94)' : 'rgba(7, 16, 44, 0.94)');
+      } else if (isCosmic) {
+        vesselGrad.addColorStop(0, 'rgba(28, 18, 68, 0.78)');
+        vesselGrad.addColorStop(0.45, 'rgba(17, 24, 66, 0.88)');
+        vesselGrad.addColorStop(1, 'rgba(11, 15, 48, 0.94)');
+      } else {
+        vesselGrad.addColorStop(0, 'rgba(255, 255, 255, 0.55)');
+        vesselGrad.addColorStop(0.2, 'rgba(241, 248, 254, 0.85)');
+        vesselGrad.addColorStop(1, 'rgba(225, 240, 250, 0.94)');
+      }
 
-      ctx.fillStyle = jarBgGrad;
+      ctx.fillStyle = vesselGrad;
       ctx.beginPath();
-      ctx.roundRect(0, 0, JAR_WIDTH, JAR_HEIGHT, [10, 10, 22, 22]);
+      ctx.roundRect(0, 0, g.arenaW, g.arenaH, [12, 12, 24, 24]);
       ctx.fill();
 
-      // Тонкая координатная сетка внутри стакана
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.05)';
-      ctx.lineWidth = 1;
-      for (let gx = 38; gx < JAR_WIDTH; gx += 38) {
+      if (isCosmic || isStormMode) {
+        ctx.save();
         ctx.beginPath();
-        ctx.moveTo(gx, OVERFLOW_LINE_Y);
-        ctx.lineTo(gx, JAR_HEIGHT);
-        ctx.stroke();
+        ctx.roundRect(0, 0, g.arenaW, g.arenaH, [12, 12, 24, 24]);
+        ctx.clip();
+
+        // Swirling cosmic nebula glow clouds inside the arena
+        const neb1 = ctx.createRadialGradient(
+          g.arenaW * 0.25 + Math.sin(timeSec * (isStormMode ? 0.85 : 0.5)) * 34,
+          g.arenaH * 0.35,
+          10,
+          g.arenaW * 0.3,
+          g.arenaH * 0.4,
+          g.arenaW * 0.58
+        );
+        neb1.addColorStop(
+          0,
+          isStormMode
+            ? isCosmic
+              ? 'rgba(45, 212, 191, 0.28)'
+              : 'rgba(45, 212, 191, 0.18)'
+            : 'rgba(232, 121, 249, 0.22)'
+        );
+        neb1.addColorStop(1, 'rgba(45, 212, 191, 0)');
+        ctx.fillStyle = neb1;
+        ctx.fillRect(0, 0, g.arenaW, g.arenaH);
+
+        const neb2 = ctx.createRadialGradient(
+          g.arenaW * 0.75 + Math.cos(timeSec * (isStormMode ? 0.75 : 0.4)) * 34,
+          g.arenaH * 0.7,
+          10,
+          g.arenaW * 0.72,
+          g.arenaH * 0.7,
+          g.arenaW * 0.55
+        );
+        neb2.addColorStop(
+          0,
+          isStormMode
+            ? isCosmic
+              ? 'rgba(244, 114, 182, 0.26)'
+              : 'rgba(56, 189, 248, 0.2)'
+            : 'rgba(56, 189, 248, 0.24)'
+        );
+        neb2.addColorStop(1, 'rgba(56, 189, 248, 0)');
+        ctx.fillStyle = neb2;
+        ctx.fillRect(0, 0, g.arenaW, g.arenaH);
+
+        // Twinkling constellation stars inside arena
+        for (let i = 0; i < 36; i++) {
+          const st = STARFIELD_SEEDS[i];
+          const tw = 0.4 + 0.6 * Math.abs(Math.sin(timeSec * st.speed + st.phase));
+          ctx.globalAlpha = tw * 0.9;
+          ctx.fillStyle = isStormMode
+            ? i % 3 === 0
+              ? '#5EEAD4'
+              : i % 3 === 1
+              ? '#38BDF8'
+              : '#F472B6'
+            : st.color;
+          const sx = st.nx * g.arenaW;
+          const sy = st.ny * g.arenaH;
+          ctx.beginPath();
+          ctx.arc(sx, sy, st.size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+
+        // Mode 2 Active Cosmic Storm Wind & Aurora Ribbon Overlay
+        if (isStormActive) {
+          const stormPulse = 0.5 + 0.5 * Math.sin(timeSec * 11);
+          const edgeGrad = ctx.createLinearGradient(
+            g.tideDir === 1 ? 0 : g.arenaW,
+            0,
+            g.tideDir === 1 ? g.arenaW * 0.45 : g.arenaW * 0.55,
+            0
+          );
+          edgeGrad.addColorStop(0, `rgba(94, 234, 212, ${0.26 * stormPulse})`);
+          edgeGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          ctx.fillStyle = edgeGrad;
+          ctx.fillRect(0, 0, g.arenaW, g.arenaH);
+
+          // Flowing animated directional storm chevrons
+          ctx.strokeStyle = 'rgba(94, 234, 212, 0.24)';
+          ctx.lineWidth = 3;
+          ctx.lineCap = 'round';
+          for (let row = 0; row < 4; row++) {
+            const cyRow = OVERFLOW_Y + 85 + row * 110;
+            const shift = ((timeSec * 240) % 90) * g.tideDir;
+            for (let col = -1; col <= 4; col++) {
+              const bx = ((col * 110 + shift + g.arenaW) % (g.arenaW + 90)) - 45;
+              ctx.beginPath();
+              ctx.moveTo(bx - g.tideDir * 12, cyRow - 12);
+              ctx.lineTo(bx + g.tideDir * 6, cyRow);
+              ctx.lineTo(bx - g.tideDir * 12, cyRow + 12);
+              ctx.stroke();
+            }
+          }
+        }
+
+        // Cosmic Wind & Gust Particles inside chamber (Mode 2)
+        for (const wp of g.windParticles) {
+          ctx.save();
+          ctx.globalAlpha = wp.alpha;
+          ctx.strokeStyle = wp.color;
+          ctx.lineWidth = wp.thickness;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          const tailX = wp.x - Math.sign(wp.vx || 1) * wp.length;
+          const waveY = Math.sin(timeSec * 12 + wp.waveOffset) * (isStormActive ? 9 : 3);
+          ctx.moveTo(tailX, wp.y - waveY);
+          ctx.quadraticCurveTo((wp.x + tailX) * 0.5, wp.y + waveY, wp.x, wp.y);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.restore();
+      } else {
+        // Subtle sunlit abstract interior inside the glass jar
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(0, 0, g.arenaW, g.arenaH, [12, 12, 24, 24]);
+        ctx.clip();
+
+        // Warm upper sun wash + cool lower sky wash
+        const jarSun = ctx.createRadialGradient(
+          g.arenaW * 0.78 + Math.sin(timeSec * 0.3) * 14,
+          g.arenaH * 0.18,
+          8,
+          g.arenaW * 0.78,
+          g.arenaH * 0.2,
+          g.arenaW * 0.78
+        );
+        jarSun.addColorStop(0, 'rgba(254, 240, 138, 0.26)');
+        jarSun.addColorStop(0.55, 'rgba(253, 230, 138, 0.08)');
+        jarSun.addColorStop(1, 'rgba(253, 230, 138, 0)');
+        ctx.fillStyle = jarSun;
+        ctx.fillRect(0, 0, g.arenaW, g.arenaH);
+
+        const jarMist = ctx.createRadialGradient(
+          g.arenaW * 0.22,
+          g.arenaH * 0.82,
+          10,
+          g.arenaW * 0.22,
+          g.arenaH * 0.82,
+          g.arenaW * 0.65
+        );
+        jarMist.addColorStop(0, 'rgba(186, 230, 253, 0.22)');
+        jarMist.addColorStop(1, 'rgba(186, 230, 253, 0)');
+        ctx.fillStyle = jarMist;
+        ctx.fillRect(0, 0, g.arenaW, g.arenaH);
+
+        // Barely-visible concentric sun arcs & faceted hexagon watermarks
+        ctx.strokeStyle = 'rgba(217, 155, 56, 0.07)';
+        ctx.lineWidth = 1.5;
+        [0.42, 0.66, 0.92].forEach((rMult, idx) => {
+          ctx.beginPath();
+          ctx.arc(
+            g.arenaW * 0.86,
+            g.arenaH * 0.14,
+            g.arenaW * rMult + Math.sin(timeSec * 0.5 + idx) * 4,
+            Math.PI * 0.45,
+            Math.PI * 1.08
+          );
+          ctx.stroke();
+        });
+
+        // Soft drifting sunlit bokeh hexagons
+        const hexSpecs = [
+          { nx: 0.24, ny: 0.34, r: 28, rot: 0.2, col: 'rgba(251, 191, 36, 0.055)' },
+          { nx: 0.72, ny: 0.52, r: 36, rot: 0.6, col: 'rgba(56, 189, 248, 0.05)' },
+          { nx: 0.35, ny: 0.74, r: 22, rot: 0.4, col: 'rgba(251, 191, 36, 0.05)' },
+        ];
+        hexSpecs.forEach((h, idx) => {
+          const hx = h.nx * g.arenaW + Math.sin(timeSec * 0.4 + idx * 2) * 6;
+          const hy = h.ny * g.arenaH + Math.cos(timeSec * 0.35 + idx * 1.5) * 6;
+          ctx.fillStyle = h.col;
+          ctx.beginPath();
+          for (let s = 0; s < 6; s++) {
+            const a = h.rot + timeSec * 0.06 * (idx % 2 === 0 ? 1 : -1) + (s * Math.PI * 2) / 6;
+            const px = hx + Math.cos(a) * h.r;
+            const py = hy + Math.sin(a) * h.r;
+            if (s === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.fill();
+        });
+
+        // Faint floating golden dust motes
+        for (let m = 0; m < 12; m++) {
+          const mx = ((m * 43 + 17) % 100) * 0.01 * g.arenaW + Math.sin(timeSec * 0.9 + m) * 7;
+          const myBase = ((m * 61 + 29) % 100) * 0.01;
+          const my = (((myBase - timeSec * 0.018) % 1 + 1) % 1) * (g.arenaH - OVERFLOW_Y) + OVERFLOW_Y;
+          const alpha = 0.14 + 0.12 * Math.sin(timeSec * 2.2 + m * 1.7);
+          ctx.fillStyle = m % 2 === 0 ? `rgba(245, 158, 11, ${alpha})` : `rgba(255, 255, 255, ${alpha + 0.12})`;
+          ctx.beginPath();
+          ctx.arc(mx, my, 1.4 + (m % 3) * 0.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Subtle glossy glass highlight strip along left wall
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+        ctx.beginPath();
+        ctx.roundRect(10, OVERFLOW_Y, 8, g.arenaH - OVERFLOW_Y - 26, 4);
+        ctx.fill();
+        ctx.restore();
       }
-      for (let gy = OVERFLOW_LINE_Y + 42; gy < JAR_HEIGHT; gy += 42) {
+
+      // Calibration ticks on glass
+      ctx.strokeStyle = isStormMode
+        ? 'rgba(94, 234, 212, 0.34)'
+        : isCosmic
+        ? 'rgba(103, 232, 249, 0.26)'
+        : 'rgba(180, 125, 55, 0.22)';
+      ctx.lineWidth = 1.2;
+      for (let ty = OVERFLOW_Y + 34; ty < g.arenaH - 24; ty += 38) {
+        const tickLen = (ty - OVERFLOW_Y) % 76 === 34 ? 12 : 6;
         ctx.beginPath();
-        ctx.moveTo(0, gy);
-        ctx.lineTo(JAR_WIDTH, gy);
+        ctx.moveTo(5, ty);
+        ctx.lineTo(5 + tickLen, ty);
+        ctx.moveTo(g.arenaW - 5, ty);
+        ctx.lineTo(g.arenaW - 5 - tickLen, ty);
         ctx.stroke();
       }
 
-      // 2. Пунктирная красная линия переполнения в верхней части стакана
-      const isDangerActive = g.overflowTimer > 0.05;
-      const linePulse = isDangerActive ? 0.55 + 0.45 * Math.sin(timeSec * 18) : 0.48;
+      // Overflow warning line
+      const dangerActive = g.overflowTimer > 0.05 && !g.finaleAnim?.active;
       ctx.save();
-      ctx.strokeStyle = isDangerActive
-        ? `rgba(244, 63, 94, ${linePulse})`
-        : 'rgba(244, 63, 94, 0.45)';
-      ctx.lineWidth = isDangerActive ? 3 : 2;
-      ctx.setLineDash([8, 6]);
+      ctx.strokeStyle = dangerActive
+        ? `rgba(244, 63, 94, ${0.7 + 0.3 * Math.sin(timeSec * 16)})`
+        : isStormMode
+        ? 'rgba(94, 234, 212, 0.45)'
+        : isCosmic
+        ? 'rgba(244, 114, 182, 0.42)'
+        : 'rgba(225, 29, 72, 0.36)';
+      ctx.lineWidth = dangerActive ? 2.5 : 1.8;
+      ctx.setLineDash([7, 6]);
       ctx.beginPath();
-      ctx.moveTo(6, OVERFLOW_LINE_Y);
-      ctx.lineTo(JAR_WIDTH - 6, OVERFLOW_LINE_Y);
+      ctx.moveTo(8, OVERFLOW_Y);
+      ctx.lineTo(g.arenaW - 8, OVERFLOW_Y);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Если шар выше линии — рисуем мигающий таймер обратного отсчёта 2.5с
-      if (isDangerActive) {
-        const remaining = Math.max(0, OVERFLOW_LIMIT_SECONDS - g.overflowTimer).toFixed(1);
-        const progress = Math.min(1, g.overflowTimer / OVERFLOW_LIMIT_SECONDS);
+      if (dangerActive) {
+        const remaining = Math.max(0, OVERFLOW_SECONDS - g.overflowTimer).toFixed(1);
+        const pct = Math.min(1, g.overflowTimer / OVERFLOW_SECONDS);
+        ctx.fillStyle = 'rgba(225, 29, 72, 0.16)';
+        ctx.fillRect(8, OVERFLOW_Y - 11, (g.arenaW - 16) * pct, 22);
 
-        // Полоса прогресса опасности вдоль линии
-        ctx.fillStyle = 'rgba(244, 63, 94, 0.25)';
-        ctx.fillRect(6, OVERFLOW_LINE_Y - 12, (JAR_WIDTH - 12) * progress, 24);
-
-        // Плашка таймера
-        ctx.fillStyle = '#F43F5E';
+        ctx.fillStyle = '#E11D48';
         ctx.beginPath();
-        ctx.roundRect(JAR_WIDTH / 2 - 86, OVERFLOW_LINE_Y - 14, 172, 26, 8);
+        ctx.roundRect(g.arenaW / 2 - 76, OVERFLOW_Y - 13, 152, 24, 6);
         ctx.fill();
 
         ctx.fillStyle = '#FFFFFF';
-        ctx.font = '700 12px system-ui, -apple-system, sans-serif';
+        ctx.font = "700 11px 'JetBrains Mono', monospace";
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(`${I18N[lang].dangerWarning}: ${remaining}с`, JAR_WIDTH / 2, OVERFLOW_LINE_Y - 1);
+        ctx.fillText(`${TEXTS[lang].dangerLabel}: ${remaining}s`, g.arenaW / 2, OVERFLOW_Y - 1);
       }
       ctx.restore();
 
-      // 3. Прицельная лазерная линия и следующий сбрасываемый шар
-      if (!g.isGameOver && !g.isBombMode && g.dropCooldown <= 0) {
-        const currentSpec = ORB_LEVELS[g.currentOrbLevel];
-        const aimX = Math.max(
-          currentSpec.radius + 6,
-          Math.min(JAR_WIDTH - currentSpec.radius - 6, g.aimX)
-        );
+      // Friendly golden/cyan/aurora link between nearby matching gem friends
+      for (let i = 0; i < g.gems.length; i++) {
+        const a = g.gems[i];
+        for (let j = i + 1; j < g.gems.length; j++) {
+          const b = g.gems[j];
+          if (a.level !== b.level) continue;
+          const dist = Math.hypot(b.x - a.x, b.y - a.y);
+          const nearThreshold = a.radius + b.radius + 36;
+          if (dist < nearThreshold) {
+            const strength = 1 - Math.max(0, dist - (a.radius + b.radius)) / 36;
+            ctx.save();
+            ctx.strokeStyle = isStormMode
+              ? `rgba(94, 234, 212, ${0.4 + strength * 0.55})`
+              : isCosmic
+              ? `rgba(103, 232, 249, ${0.35 + strength * 0.55})`
+              : `rgba(245, 158, 11, ${0.28 + strength * 0.5})`;
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
 
-        // Лазерный вертикальный луч прицела
-        const laserGrad = ctx.createLinearGradient(aimX, DROP_SPAWN_Y, aimX, JAR_HEIGHT);
-        laserGrad.addColorStop(0, currentSpec.colorCore);
-        laserGrad.addColorStop(0.5, currentSpec.glowColor);
-        laserGrad.addColorStop(1, 'rgba(56, 189, 248, 0.05)');
+      // Predictive landing ring + drop slider
+      if (g.screen === 'PLAYING' && !g.isChiselMode && g.dropCooldown <= 0 && !g.finaleAnim?.active) {
+        const curSpec = GEM_TIERS[g.currentLevel];
+        const clampedAim = Math.max(
+          curSpec.radius + 6,
+          Math.min(g.arenaW - curSpec.radius - 6, g.aimX)
+        );
+        const landingY = computeDropLandingY(clampedAim, curSpec.radius, g.gems, g.arenaH);
+
+        ctx.strokeStyle = isStormMode
+          ? 'rgba(94, 234, 212, 0.5)'
+          : isCosmic
+          ? 'rgba(103, 232, 249, 0.45)'
+          : 'rgba(180, 125, 55, 0.35)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(14, 14);
+        ctx.lineTo(g.arenaW - 14, 14);
+        ctx.stroke();
+
+        ctx.fillStyle = isStormMode ? '#5EEAD4' : isCosmic ? '#FEF08A' : '#D97706';
+        ctx.beginPath();
+        ctx.roundRect(clampedAim - 10, 9, 20, 10, 4);
+        ctx.fill();
 
         ctx.save();
-        ctx.strokeStyle = laserGrad;
-        ctx.lineWidth = 2;
-        ctx.setLineDash([6, 6]);
+        ctx.strokeStyle = isStormMode
+          ? 'rgba(94, 234, 212, 0.68)'
+          : isCosmic
+          ? 'rgba(254, 240, 138, 0.65)'
+          : g.isCurrentGilded
+          ? 'rgba(245, 158, 11, 0.65)'
+          : 'rgba(148, 163, 184, 0.45)';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([5, 5]);
         ctx.beginPath();
-        ctx.moveTo(aimX, DROP_SPAWN_Y + currentSpec.radius);
-        ctx.lineTo(aimX, JAR_HEIGHT - 6);
+        ctx.moveTo(clampedAim, RAIL_Y + curSpec.radius);
+        ctx.lineTo(clampedAim, Math.max(RAIL_Y + curSpec.radius, landingY - curSpec.radius));
         ctx.stroke();
         ctx.setLineDash([]);
+
+        ctx.strokeStyle = isStormMode
+          ? 'rgba(244, 114, 182, 0.6)'
+          : isCosmic
+          ? 'rgba(103, 232, 249, 0.55)'
+          : g.isCurrentGilded
+          ? 'rgba(245, 158, 11, 0.7)'
+          : 'rgba(100, 116, 139, 0.32)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(clampedAim, landingY, curSpec.radius * 0.94, 0, Math.PI * 2);
+        ctx.stroke();
         ctx.restore();
 
-        // Текущий шар в каретке сброса
-        drawCosmicOrb(ctx, aimX, DROP_SPAWN_Y, currentSpec.radius, g.currentOrbLevel, 0, timeSec);
+        drawFacetedGem(ctx, clampedAim, RAIL_Y, curSpec.radius, g.currentLevel, 0, timeSec, {
+          isGilded: g.isCurrentGilded,
+          isCosmic,
+          isStormMode,
+        });
       }
 
-      // 4. Отрисовка всех шаров в стакане
-      for (const orb of g.orbs) {
-        const isOrbInDanger = orb.age > 0.65 && orb.y - orb.radius < OVERFLOW_LINE_Y;
-        const isOrbBombTarget = g.isBombMode && (g.hoveredOrbId === orb.id || g.hoveredOrbId === null);
-        drawCosmicOrb(
-          ctx,
-          orb.x,
-          orb.y,
-          orb.radius * orb.scale,
-          orb.level,
-          orb.angle,
-          timeSec + orb.blinkPhase,
-          isOrbInDanger,
-          isOrbBombTarget
-        );
+      // Draw all gem friends inside the jar
+      for (const gem of g.gems) {
+        const isDanger = gem.age > 0.65 && gem.y - gem.radius < OVERFLOW_Y;
+        const isTarget = g.isChiselMode && (g.hoveredGemId === gem.id || g.hoveredGemId === null);
+        const isFalling = gem.age < 0.45 || gem.vy > 190;
+        drawFacetedGem(ctx, gem.x, gem.y, gem.radius * gem.scale, gem.level, gem.angle, timeSec, {
+          isDanger,
+          isTarget,
+          isGilded: gem.isGilded,
+          isFalling,
+          isCosmic,
+          isStormMode,
+        });
       }
 
-      // 5. Ударные волны слияний
-      for (const sw of g.shockwaves) {
+      // Ripples
+      for (const r of g.ripples) {
         ctx.save();
-        ctx.strokeStyle = sw.color;
-        ctx.globalAlpha = Math.max(0, sw.alpha);
-        ctx.lineWidth = sw.lineWidth;
+        ctx.strokeStyle = r.color;
+        ctx.globalAlpha = Math.max(0, r.alpha);
+        ctx.lineWidth = r.lineWidth;
         ctx.beginPath();
-        ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
+        ctx.arc(r.x, r.y, r.radius, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
       }
 
-      // 6. Вспышки частиц
+      // Sparkle shards
       for (const p of g.particles) {
         ctx.save();
         ctx.globalAlpha = Math.max(0, p.alpha);
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
         ctx.fillStyle = p.color;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.moveTo(0, -p.size);
+        ctx.lineTo(p.size * 0.8, 0);
+        ctx.lineTo(0, p.size);
+        ctx.lineTo(-p.size * 0.8, 0);
+        ctx.closePath();
         ctx.fill();
         ctx.restore();
       }
 
-      // 7. Неоновые стенки и дно игрового стакана
+      // Frame border (Honey Oak/Brass OR Starlight Cosmic OR Aurora Pulsar Plasma)
       ctx.save();
-      ctx.strokeStyle = g.isBombMode ? '#F43F5E' : '#38BDF8';
-      ctx.lineWidth = 4.5;
+      const frameGrad = ctx.createLinearGradient(0, 0, g.arenaW, g.arenaH);
+      if (g.isChiselMode) {
+        frameGrad.addColorStop(0, '#E11D48');
+        frameGrad.addColorStop(1, '#9F1239');
+      } else if (isStormMode) {
+        frameGrad.addColorStop(0, '#5EEAD4');
+        frameGrad.addColorStop(0.5, '#38BDF8');
+        frameGrad.addColorStop(1, '#F472B6');
+      } else if (isCosmic) {
+        frameGrad.addColorStop(0, '#67E8F9');
+        frameGrad.addColorStop(0.5, '#E879F9');
+        frameGrad.addColorStop(1, '#FEF08A');
+      } else {
+        frameGrad.addColorStop(0, '#D99B38');
+        frameGrad.addColorStop(0.5, '#B46F22');
+        frameGrad.addColorStop(1, '#E5AC48');
+      }
+      ctx.strokeStyle = frameGrad;
+      ctx.lineWidth = isCosmic || isStormMode ? 5.5 : 5;
       ctx.lineCap = 'round';
-      ctx.shadowColor = g.isBombMode ? 'rgba(244, 63, 94, 0.7)' : 'rgba(56, 189, 248, 0.65)';
-      ctx.shadowBlur = 14;
-
       ctx.beginPath();
-      ctx.moveTo(2, OVERFLOW_LINE_Y - 12);
-      ctx.lineTo(2, JAR_HEIGHT - 20);
-      ctx.arcTo(2, JAR_HEIGHT - 2, 20, JAR_HEIGHT - 2, 18);
-      ctx.lineTo(JAR_WIDTH - 20, JAR_HEIGHT - 2);
-      ctx.arcTo(JAR_WIDTH - 2, JAR_HEIGHT - 2, JAR_WIDTH - 2, JAR_HEIGHT - 20, 18);
-      ctx.lineTo(JAR_WIDTH - 2, OVERFLOW_LINE_Y - 12);
+      ctx.moveTo(2.5, OVERFLOW_Y - 12);
+      ctx.lineTo(2.5, g.arenaH - 20);
+      ctx.arcTo(2.5, g.arenaH - 2.5, 20, g.arenaH - 2.5, 18);
+      ctx.lineTo(g.arenaW - 20, g.arenaH - 2.5);
+      ctx.arcTo(g.arenaW - 2.5, g.arenaH - 2.5, g.arenaW - 2.5, g.arenaH - 20, 18);
+      ctx.lineTo(g.arenaW - 2.5, OVERFLOW_Y - 12);
       ctx.stroke();
+
+      ctx.fillStyle = isStormMode ? '#5EEAD4' : isCosmic ? '#FEF08A' : '#D99B38';
+      [2.5, g.arenaW - 2.5].forEach((rx) => {
+        ctx.beginPath();
+        ctx.arc(rx, OVERFLOW_Y - 12, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
       ctx.restore();
 
-      // 8. Всплывающий текст очков и комбо (+combo)
-      for (const ft of g.floatingTexts) {
+      // Stage 1 Supernova Shockwave & Starburst Flash Overlay
+      if (g.stage1FlashTimer > 0) {
+        const tNorm = g.stage1FlashTimer / 2.1;
         ctx.save();
-        ctx.globalAlpha = ft.alpha;
-        ctx.translate(ft.x, ft.y);
-        ctx.scale(ft.scale, ft.scale);
+        const flashGrad = ctx.createRadialGradient(
+          g.arenaW / 2,
+          g.arenaH * 0.5,
+          10,
+          g.arenaW / 2,
+          g.arenaH * 0.5,
+          g.arenaW * 0.85
+        );
+        flashGrad.addColorStop(0, `rgba(255, 255, 255, ${0.78 * tNorm})`);
+        flashGrad.addColorStop(
+          0.45,
+          isStormMode ? `rgba(94, 234, 212, ${0.46 * tNorm})` : `rgba(253, 224, 71, ${0.42 * tNorm})`
+        );
+        flashGrad.addColorStop(
+          0.8,
+          isStormMode ? `rgba(244, 114, 182, ${0.26 * tNorm})` : `rgba(232, 121, 249, ${0.22 * tNorm})`
+        );
+        flashGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+        ctx.fillStyle = flashGrad;
+        ctx.fillRect(0, 0, g.arenaW, g.arenaH);
+        ctx.restore();
+      }
+
+      // Floating score & combo popups
+      for (const b of g.badges) {
+        ctx.save();
+        ctx.globalAlpha = b.alpha;
+        ctx.translate(b.x, b.y);
+        ctx.scale(b.scale, b.scale);
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
-        ctx.font = '800 20px system-ui, -apple-system, sans-serif';
-        ctx.strokeStyle = 'rgba(7, 9, 19, 0.85)';
-        ctx.lineWidth = 4;
-        ctx.strokeText(ft.text, 0, 0);
-        ctx.fillStyle = ft.color;
-        ctx.fillText(ft.text, 0, 0);
+        ctx.font = "800 18px 'JetBrains Mono', monospace";
+        ctx.strokeStyle = isCosmic || isStormMode ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.96)';
+        ctx.lineWidth = 4.5;
+        ctx.strokeText(b.text, 0, 0);
+        ctx.fillStyle = b.color;
+        ctx.fillText(b.text, 0, 0);
 
-        if (ft.subText) {
-          ctx.font = '800 13px system-ui, -apple-system, sans-serif';
-          ctx.strokeText(ft.subText, 0, -20);
-          ctx.fillStyle = '#FACC15';
-          ctx.fillText(ft.subText, 0, -20);
+        if (b.subText) {
+          ctx.font = "800 12px 'Manrope', sans-serif";
+          ctx.strokeText(b.subText, 0, -19);
+          ctx.fillStyle = isStormMode ? '#5EEAD4' : isCosmic ? '#67E8F9' : '#D97706';
+          ctx.fillText(b.subText, 0, -19);
         }
         ctx.restore();
       }
 
-      // 9. ЗАЦЕП В ПЕРВЫЕ 5 СЕКУНД: Полупрозрачная иконка руки-подсказки влево-вправо
-      if (g.tutorialAlpha > 0.01) {
+      // First-drop gesture hint
+      if (g.tutorialAlpha > 0.01 && !g.finaleAnim?.active) {
         ctx.save();
-        ctx.globalAlpha = g.tutorialAlpha * 0.92;
-        const handX = g.aimX;
-        const handY = OVERFLOW_LINE_Y + 62;
-
-        // Горизонтальная направляющая со стрелками влево-вправо
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+        ctx.globalAlpha = g.tutorialAlpha * 0.94;
+        const hy = OVERFLOW_Y + 62;
+        ctx.strokeStyle = isStormMode
+          ? 'rgba(94, 234, 212, 0.7)'
+          : isCosmic
+          ? 'rgba(103, 232, 249, 0.65)'
+          : 'rgba(217, 119, 6, 0.55)';
         ctx.lineWidth = 2;
         ctx.setLineDash([5, 5]);
         ctx.beginPath();
-        ctx.moveTo(JAR_WIDTH * 0.2, handY);
-        ctx.lineTo(JAR_WIDTH * 0.8, handY);
+        ctx.moveTo(g.arenaW * 0.22, hy);
+        ctx.lineTo(g.arenaW * 0.78, hy);
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Стрелки на концах
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.75)';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+        ctx.strokeStyle = isStormMode ? 'rgba(45, 212, 191, 0.8)' : 'rgba(217, 155, 56, 0.65)';
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(JAR_WIDTH * 0.18, handY);
-        ctx.lineTo(JAR_WIDTH * 0.22, handY - 6);
-        ctx.lineTo(JAR_WIDTH * 0.22, handY + 6);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.beginPath();
-        ctx.moveTo(JAR_WIDTH * 0.82, handY);
-        ctx.lineTo(JAR_WIDTH * 0.78, handY - 6);
-        ctx.lineTo(JAR_WIDTH * 0.78, handY + 6);
-        ctx.closePath();
-        ctx.fill();
-
-        // Пульсирующий кружок касания и векторная иконка руки
-        const ripple = 14 + Math.sin(timeSec * 5) * 4;
-        ctx.strokeStyle = '#38BDF8';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(handX, handY - 12, ripple, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Рисуем аккуратную светящуюся кисть руки на Canvas
-        ctx.save();
-        ctx.translate(handX, handY);
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-        ctx.strokeStyle = '#0284C7';
-        ctx.lineWidth = 2;
-
-        // Указательный палец и ладонь
-        ctx.beginPath();
-        ctx.roundRect(-5, -16, 10, 22, 5);
-        ctx.roundRect(-11, -3, 24, 22, 8);
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-
-        // Подпись подсказки
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.4)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.roundRect(JAR_WIDTH / 2 - 148, handY + 28, 296, 28, 14);
+        ctx.roundRect(g.arenaW / 2 - 158, hy + 18, 316, 28, 8);
         ctx.fill();
         ctx.stroke();
 
-        ctx.fillStyle = '#E0F2FE';
-        ctx.font = '600 12px system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = '#1E293B';
+        ctx.font = "700 12px 'Manrope', sans-serif";
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(I18N[lang].tutorialHint, JAR_WIDTH / 2, handY + 42);
-
+        ctx.fillText(TEXTS[lang].tutorialHint, g.arenaW / 2, hy + 32);
         ctx.restore();
       }
 
-      ctx.restore(); // Конец координат стакана
-      ctx.restore(); // Конец масштаба DPR
+      ctx.restore();
+
+      // Stage 2 Universe Supernova Finale Sequence
+      if (g.finaleAnim?.active) {
+        const el = g.finaleAnim.elapsed;
+        const dur = g.finaleAnim.duration;
+        const p = Math.min(1, el / dur);
+        const cx = cssW * 0.5;
+        const cy = cssH * 0.5;
+        const maxR = Math.hypot(cssW, cssH) * 0.72;
+
+        ctx.save();
+
+        // Phase 1 (0 - 0.9s): Gravitational Twin-Star Spiral Convergence
+        if (el < 0.92) {
+          const q = el / 0.92;
+          const ease = q * q;
+          ctx.fillStyle = isStormMode ? `rgba(4, 24, 34, ${0.5 * q})` : `rgba(7, 10, 38, ${0.45 * q})`;
+          ctx.fillRect(0, 0, cssW, cssH);
+
+          // Glowing spiral arms pulling to center
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(el * (isStormMode ? -6.2 : 5.2));
+          for (let arm = 0; arm < 6; arm++) {
+            const a = (arm * Math.PI * 2) / 6;
+            const rLen = maxR * 0.45 * (1 - ease * 0.7);
+            ctx.strokeStyle = isStormMode
+              ? arm % 2 === 0
+                ? 'rgba(94, 234, 212, 0.78)'
+                : 'rgba(244, 114, 182, 0.72)'
+              : arm % 2 === 0
+              ? 'rgba(253, 224, 71, 0.7)'
+              : 'rgba(103, 232, 249, 0.7)';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(Math.cos(a) * rLen, Math.sin(a) * rLen);
+            ctx.quadraticCurveTo(Math.cos(a + 0.9) * rLen * 0.5, Math.sin(a + 0.9) * rLen * 0.5, 0, 0);
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          // Orbiting pair of Starry Imperial Crown Gems converging into core
+          const orbitR = (1 - ease) * Math.min(cssW, cssH) * 0.22;
+          const orbitAngle = el * 8.5;
+          const gR = Math.max(36, Math.min(cssW, cssH) * 0.1) * (1 + ease * 0.25);
+          drawFacetedGem(ctx, cx + Math.cos(orbitAngle) * orbitR, cy + Math.sin(orbitAngle) * orbitR, gR, 10, orbitAngle, timeSec, {
+            isCosmic: true,
+            isStormMode,
+          });
+          drawFacetedGem(ctx, cx - Math.cos(orbitAngle) * orbitR, cy - Math.sin(orbitAngle) * orbitR, gR, 10, -orbitAngle, timeSec, {
+            isCosmic: true,
+            isStormMode,
+          });
+
+          const coreGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, 35 + ease * 110);
+          coreGrad.addColorStop(0, `rgba(255, 255, 255, ${0.45 + ease * 0.55})`);
+          coreGrad.addColorStop(
+            0.6,
+            isStormMode ? `rgba(94, 234, 212, ${0.42 * ease})` : `rgba(253, 224, 71, ${0.35 * ease})`
+          );
+          coreGrad.addColorStop(1, 'rgba(232, 121, 249, 0)');
+          ctx.fillStyle = coreGrad;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 35 + ease * 110, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // Phase 2 & 3 (0.92s - 4.3s): Universe Supernova explosion and celebration
+          const tPost = el - 0.92;
+          const fadeFlash = Math.max(0, 1 - tPost / 0.85);
+
+          // Deep swirling cosmic sky
+          const uniGrad = ctx.createRadialGradient(cx, cy, 10, cx, cy, maxR);
+          if (isStormMode) {
+            uniGrad.addColorStop(0, '#0F4C5C');
+            uniGrad.addColorStop(0.45, '#17154B');
+            uniGrad.addColorStop(1, '#020714');
+          } else {
+            uniGrad.addColorStop(0, '#3B0764');
+            uniGrad.addColorStop(0.45, '#1E1B4B');
+            uniGrad.addColorStop(1, '#030712');
+          }
+          ctx.globalAlpha = Math.min(1, tPost * 3.5);
+          ctx.fillStyle = uniGrad;
+          ctx.fillRect(0, 0, cssW, cssH);
+          ctx.globalAlpha = 1;
+
+          // Swirling rotating galaxy rays
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(tPost * (isStormMode ? -0.62 : 0.48));
+          for (let ray = 0; ray < 16; ray++) {
+            const ra = (ray * Math.PI * 2) / 16;
+            ctx.fillStyle = isStormMode
+              ? ray % 3 === 0
+                ? 'rgba(94, 234, 212, 0.18)'
+                : ray % 3 === 1
+                ? 'rgba(56, 189, 248, 0.15)'
+                : 'rgba(244, 114, 182, 0.15)'
+              : ray % 3 === 0
+              ? 'rgba(253, 224, 71, 0.16)'
+              : ray % 3 === 1
+              ? 'rgba(103, 232, 249, 0.14)'
+              : 'rgba(232, 121, 249, 0.14)';
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.arc(0, 0, maxR * 1.1, ra - 0.06, ra + 0.06);
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+
+          // Giant expanding supernova shockwaves
+          [0, 0.18, 0.36, 0.56].forEach((delay, idx) => {
+            const age = tPost - delay;
+            if (age > 0 && age < 2.2) {
+              const r = (age / 2.2) * maxR * 1.35;
+              const alpha = Math.max(0, 1 - age / 2.2);
+              ctx.strokeStyle = isStormMode
+                ? ['#FFFFFF', '#5EEAD4', '#38BDF8', '#F472B6'][idx]
+                : ['#FFFFFF', '#FEF08A', '#67E8F9', '#E879F9'][idx];
+              ctx.globalAlpha = alpha * 0.85;
+              ctx.lineWidth = 10 * alpha + 2;
+              ctx.beginPath();
+              ctx.arc(cx, cy, r, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          });
+          ctx.globalAlpha = 1;
+
+          // 24 blazing shooting stars / comets rocketing across the universe
+          for (let c = 0; c < 24; c++) {
+            const angle = (c * Math.PI * 2) / 24 + (c % 3) * 0.15;
+            const speed = 260 + (c % 5) * 95;
+            const dist = (tPost * speed) % (maxR * 1.15);
+            const sx = cx + Math.cos(angle) * dist;
+            const sy = cy + Math.sin(angle) * dist;
+            const tail = 34 + (c % 4) * 14;
+            ctx.strokeStyle = isStormMode
+              ? c % 3 === 0
+                ? '#5EEAD4'
+                : c % 3 === 1
+                ? '#38BDF8'
+                : '#F472B6'
+              : c % 3 === 0
+              ? '#FEF08A'
+              : c % 3 === 1
+              ? '#67E8F9'
+              : '#F472B6';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(sx - Math.cos(angle) * tail, sy - Math.sin(angle) * tail);
+            ctx.stroke();
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Dancing ring of all 11 cheerful Cosmic Gem Friends celebrating!
+          const ringR = Math.min(cssW, cssH) * 0.31 * Math.min(1, tPost / 0.8);
+          for (let gIdx = 0; gIdx < GEM_TIERS.length - 1; gIdx++) {
+            const a = (gIdx * Math.PI * 2) / (GEM_TIERS.length - 1) + tPost * (isStormMode ? -0.95 : 0.85);
+            const gx = cx + Math.cos(a) * ringR;
+            const gy = cy + Math.sin(a) * ringR + Math.sin(tPost * 6 + gIdx) * 8;
+            const gr = Math.max(18, Math.min(cssW, cssH) * 0.048);
+            drawFacetedGem(ctx, gx, gy, gr, gIdx, Math.sin(tPost * 4 + gIdx) * 0.2, timeSec, {
+              isCosmic: true,
+              isStormMode,
+              isFalling: true,
+            });
+          }
+
+          // Giant Radiant Hero Crown Diamond in the center!
+          const heroScale = Math.min(1, tPost / 0.55) * (1 + 0.06 * Math.sin(tPost * 6));
+          const heroR = Math.max(46, Math.min(cssW, cssH) * 0.135) * heroScale;
+          drawFacetedGem(ctx, cx, cy, heroR, 10, Math.sin(tPost * 2.5) * 0.1, timeSec, {
+            isCosmic: true,
+            isStormMode,
+            isGilded: true,
+            isFalling: true,
+          });
+
+          // Initial bright Big-Bang flash
+          if (fadeFlash > 0.01) {
+            ctx.fillStyle = isStormMode
+              ? `rgba(224, 255, 252, ${fadeFlash * 0.92})`
+              : `rgba(255, 252, 235, ${fadeFlash * 0.92})`;
+            ctx.fillRect(0, 0, cssW, cssH);
+          }
+
+          // Celebratory Cartoon Title Banner during Universe Rebirth
+          if (tPost > 0.55) {
+            const bAlpha = Math.min(1, (tPost - 0.55) * 2.2) * (p > 0.95 ? (1 - p) * 20 : 1);
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, bAlpha);
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.font = `900 ${Math.max(20, Math.round(cssW * 0.045))}px 'Unbounded', sans-serif`;
+            ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+            ctx.lineWidth = 6;
+            const bannerY = Math.max(48, cy - heroR - 58);
+            const bannerText = isStormMode
+              ? TEXTS[lang].supernovaFinaleStormBanner
+              : TEXTS[lang].supernovaFinaleBanner;
+            ctx.strokeText(bannerText, cx, bannerY);
+            ctx.fillStyle = isStormMode ? '#5EEAD4' : '#FEF08A';
+            ctx.fillText(bannerText, cx, bannerY);
+            ctx.restore();
+          }
+        }
+        ctx.restore();
+      }
+
+      ctx.restore();
     };
 
-    animationFrameId = requestAnimationFrame(updatePhysicsAndRender);
-    return () => cancelAnimationFrame(animationFrameId);
-  }, [addScore, lang, spawnExplosion]);
+    rafId = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(rafId);
+  }, [addScore, lang, spawnGemShards, syncProfileSave]);
+
+  const currentBest = mode === 'classic' ? profile.bestClassic : profile.bestTide;
+  const orderGemSpec = GEM_TIERS[activeOrder.targetLevel] || GEM_TIERS[0];
+  const isStorm = mode === 'tide';
+  const isDarkSpace = screen === 'TITLE' ? isStorm : isCosmicArena || isStorm;
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#070913] text-slate-100 flex flex-col justify-between select-none touch-none">
-      {/* ВЕРХНЯЯ ПАНЕЛЬ HUD: Счёт, Рекорд, Следующий шар, Язык и Звук */}
-      <header className="relative z-20 w-full max-w-2xl mx-auto px-3 pt-2.5 pb-1 flex items-center justify-between gap-2 shrink-0">
-        {/* Блок Счёта и Рекорда */}
-        <div className="flex items-center gap-2 sm:gap-3">
-          <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl px-3 py-1.5 min-w-[92px] sm:min-w-[110px] shadow-sm">
-            <div className="text-[10px] font-bold tracking-wider text-sky-400 uppercase">
-              {t.score}
-            </div>
-            <div className="text-lg sm:text-xl font-extrabold text-white tabular-nums leading-tight">
-              {score}
-            </div>
-          </div>
-
-          <div className="bg-slate-900/90 border border-amber-500/30 rounded-xl px-3 py-1.5 min-w-[92px] sm:min-w-[110px] shadow-sm">
-            <div className="text-[10px] font-bold tracking-wider text-amber-400 uppercase">
-              {t.best}
-            </div>
-            <div className="text-lg sm:text-xl font-extrabold text-amber-300 tabular-nums leading-tight">
-              {bestScore}
-            </div>
-          </div>
-        </div>
-
-        {/* Предпросмотр следующего шара + Кнопки Языка и Звука */}
-        <div className="flex items-center gap-2">
-          <div className="bg-slate-900/90 border border-slate-700/80 rounded-xl px-2.5 py-1 flex items-center gap-2 shadow-sm">
-            <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
-              {t.next}
-            </span>
-            <canvas
-              ref={nextPreviewCanvasRef}
-              className="w-9 h-9 sm:w-10 sm:h-10 shrink-0"
-            />
-          </div>
-
-          {/* Переключатель RU / EN */}
-          <button
-            type="button"
-            onClick={() =>
-              setLang((prev) => {
-                const next = prev === 'RU' ? 'EN' : 'RU';
-                document.documentElement.lang = next.toLowerCase();
-                return next;
-              })
-            }
-            className="h-11 px-2.5 rounded-xl bg-slate-900/90 border border-slate-700/80 hover:border-sky-400/60 text-xs font-bold text-slate-200 transition-transform active:scale-95 whitespace-nowrap shrink-0 cursor-pointer"
-            title="RU / EN"
-          >
-            {lang}
-          </button>
-
-          {/* Кнопка включения/выключения звука */}
-          <button
-            type="button"
-            onClick={toggleMute}
-            aria-label={isMuted ? t.soundOff : t.soundOn}
-            className={`h-11 px-3 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition-transform active:scale-95 whitespace-nowrap shrink-0 cursor-pointer ${
-              isMuted
-                ? 'bg-rose-950/70 border-rose-500/50 text-rose-300'
-                : 'bg-slate-900/90 border-sky-500/40 text-sky-300 hover:border-sky-400'
-            }`}
-          >
-            {isMuted ? (
-              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M11 5L6 9H2v6h4l5 4V5z" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M22 9l-6 6M16 9l6 6" />
-              </svg>
-            ) : (
-              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M11 5L6 9H2v6h4l5 4V5z" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14" />
-              </svg>
-            )}
-            <span className="hidden sm:inline">{isMuted ? t.soundOff : t.soundOn}</span>
-          </button>
-        </div>
-      </header>
-
-      {/* БАННЕР РЕЖИМА ПРИЦЕЛА «БОМБЫ» (появляется при активации бустера Бомба) */}
-      {isBombMode && (
-        <div className="relative z-30 mx-auto my-1 px-4 py-1.5 rounded-xl bg-rose-600/95 border border-rose-300 text-white text-xs sm:text-sm font-bold flex items-center gap-3 shadow-lg">
-          <span>{t.bombAimingBanner}</span>
-          <button
-            type="button"
-            onClick={() => {
-              gameRef.current.isBombMode = false;
-              setIsBombMode(false);
-            }}
-            className="px-2.5 py-0.5 rounded-lg bg-rose-950/80 hover:bg-rose-900 text-rose-100 text-xs font-semibold cursor-pointer whitespace-nowrap"
-          >
-            {t.cancelBtn}
-          </button>
+    <div
+      className={`relative w-screen h-screen overflow-hidden flex flex-col select-none touch-none transition-colors duration-700 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] ${
+        isDarkSpace
+          ? isStorm
+            ? isCosmicArena && screen !== 'TITLE'
+              ? 'bg-gradient-to-b from-[#020B18] via-[#0B2D39] to-[#260D46] text-[#F8FAFC]'
+              : 'bg-gradient-to-b from-[#03131E] via-[#082B3A] to-[#14123D] text-[#F8FAFC]'
+            : 'bg-gradient-to-b from-[#070B24] via-[#130D3A] to-[#1E1148] text-[#F8FAFC]'
+          : 'bg-gradient-to-b from-[#E3F2FD] via-[#F2F7FB] to-[#FAF0DC] text-[#1E293B]'
+      }`}
+    >
+      {/* Decorative twinkling stars when Cosmic Storm is selected on Title screen */}
+      {screen === 'TITLE' && isStorm && (
+        <div className="pointer-events-none absolute inset-0 overflow-hidden opacity-70" aria-hidden="true">
+          <div className="absolute -top-24 -left-24 w-72 h-72 rounded-full bg-teal-400/15 blur-3xl" />
+          <div className="absolute -bottom-24 -right-24 w-80 h-80 rounded-full bg-pink-500/15 blur-3xl" />
         </div>
       )}
 
-      {/* ЦЕНТРАЛЬНАЯ ИГРОВАЯ ОБЛАСТЬ: ИГРОВОЙ СТАКАН НА HTML5 CANVAS */}
-      <main className="relative flex-1 w-full min-h-0 flex items-center justify-center overflow-hidden">
-        <canvas
-          ref={canvasRef}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          className={`w-full h-full block ${isBombMode ? 'cursor-crosshair' : 'cursor-pointer'}`}
-        />
-      </main>
-
-      {/* НИЖНЯЯ ПАНЕЛЬ: ШКАЛА ЭВОЛЮЦИИ 1..11 И 2 КРУПНЫЕ КНОПКИ БУСТЕРОВ ЗА РЕКЛАМУ */}
-      <footer className="relative z-20 w-full max-w-2xl mx-auto px-3 pb-3 pt-1 flex flex-col gap-2 shrink-0">
-        {/* Наглядная шкала эволюции всех 11 уровней */}
-        <div className="bg-slate-900/85 border border-slate-800 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-1">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider hidden sm:inline mr-1 whitespace-nowrap">
-            {t.evolution}
-          </span>
-          <div className="flex items-center justify-between w-full sm:w-auto sm:flex-1 gap-0.5">
-            {ORB_LEVELS.map((spec, idx) => (
-              <div
-                key={spec.level}
-                className="flex flex-col items-center justify-center"
-                title={`${idx + 1}. ${lang === 'RU' ? spec.nameRu : spec.nameEn}`}
-              >
-                <canvas
-                  ref={(el) => {
-                    evoCanvasRefs.current[idx] = el;
-                  }}
-                  className="w-6 h-6 sm:w-7 sm:h-7"
-                />
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* 2 крупные аккуратные кнопки бустеров со счётчиком зарядов или значком рекламы */}
-        <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
-          {/* Бустер 1: «Встряхнуть» (5 зарядов за рекламу) */}
-          <button
-            type="button"
-            onClick={handleBoosterShake}
-            disabled={orbCount === 0}
-            className="h-12 sm:h-13 px-3 sm:px-3.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-45 disabled:pointer-events-none border border-emerald-300/40 text-white font-bold flex items-center justify-between gap-1.5 shadow-md transition-transform active:scale-95 cursor-pointer"
-          >
-            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-              <svg className="w-5 h-5 shrink-0 text-emerald-100" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M2 12h4l3-8 4 16 3-8h6" />
-              </svg>
-              <span className="text-sm sm:text-base truncate whitespace-nowrap">{t.shakeBtn}</span>
+      {/* TITLE / HUB SCREEN */}
+      {screen === 'TITLE' && (
+        <main
+          className={`touch-scroll relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pb-5 flex flex-col justify-between overflow-y-auto ${
+            hasNativeCapsule ? 'pt-11 sm:pt-5' : 'pt-4'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className={`flex items-center gap-2.5 text-xs ${isStorm ? 'text-cyan-100/80' : 'text-[#475569]'}`}>
+              <span className="font-mono-num">
+                {t.best}:{' '}
+                <strong className={isStorm ? 'text-[#5EEAD4]' : 'text-[#B45309]'}>
+                  {Math.max(profile.bestClassic, profile.bestTide)}
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-num">
+                {t.discovered}: <strong className={isStorm ? 'text-white' : 'text-[#1E293B]'}>{profile.unlockedMaxLevel + 1}/11</strong>
+              </span>
             </div>
 
-            {shakeCharges > 0 ? (
-              <span className="flex items-center justify-center bg-emerald-950/60 border border-emerald-200/40 px-2.5 py-1 rounded-lg text-xs font-extrabold text-emerald-100 tabular-nums whitespace-nowrap shrink-0">
-                ×{shakeCharges}
-              </span>
-            ) : (
-              <span className="flex items-center gap-1 bg-black/30 px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-100 whitespace-nowrap shrink-0">
-                <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M4 5a2 2 0 00-2 2v10a2 2 0 002 2h11a2 2 0 002-2v-3.5l4 3v-9l-4 3V7a2 2 0 00-2-2H4z" />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowRules(true)}
+                aria-label={t.howToBtn}
+                className={`h-10 px-3 rounded-lg border text-xs font-bold shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                  isStorm
+                    ? 'bg-[#072636]/90 border-teal-400/45 hover:border-teal-300 text-teal-100'
+                    : 'bg-white/90 border-[#D8C5A0] hover:border-[#D97706] text-[#1E293B]'
+                }`}
+              >
+                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                  <circle cx="12" cy="12" r="9" />
+                  <path strokeLinecap="round" d="M9.5 9.5a2.5 2.5 0 014.8.8c0 1.6-2.3 2-2.3 3.7" />
+                  <circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none" />
                 </svg>
-                <span className="tabular-nums">+5</span>
-                <span className="hidden min-[400px]:inline">· {t.adBadge}</span>
-              </span>
-            )}
-          </button>
+                <span className="hidden sm:inline">{t.howToBtn}</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleLang}
+                className={`h-10 px-3 rounded-lg border text-xs font-bold shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isStorm
+                    ? 'bg-[#072636]/90 border-teal-400/45 hover:border-teal-300 text-white'
+                    : 'bg-white/90 border-[#D8C5A0] hover:border-[#D97706] text-[#1E293B]'
+                }`}
+              >
+                {lang}
+              </button>
+              <button
+                type="button"
+                onClick={toggleMute}
+                aria-label={isMuted ? t.soundOff : t.soundOn}
+                className={`h-10 px-3 rounded-lg border text-xs font-bold shadow-sm flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isStorm
+                    ? 'bg-[#072636]/90 border-teal-400/45 hover:border-teal-300 text-white'
+                    : 'bg-white/90 border-[#D8C5A0] hover:border-[#D97706] text-[#1E293B]'
+                }`}
+              >
+                {isMuted ? (
+                  <svg className="w-4 h-4 text-[#FB7185]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM22 9l-6 6M16 9l6 6" />
+                  </svg>
+                ) : (
+                  <svg className={`w-4 h-4 ${isStorm ? 'text-[#5EEAD4]' : 'text-[#D97706]'}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14" />
+                  </svg>
+                )}
+                <span className="hidden sm:inline">{isMuted ? t.soundOff : t.soundOn}</span>
+              </button>
+            </div>
+          </div>
 
-          {/* Бустер 2: «Бомба» (2 заряда за рекламу) */}
-          <button
-            type="button"
-            onClick={handleBoosterBomb}
-            disabled={orbCount === 0 && !isBombMode}
-            className={`h-12 sm:h-13 px-3 sm:px-3.5 rounded-xl border text-white font-bold flex items-center justify-between gap-1.5 shadow-md transition-transform active:scale-95 disabled:opacity-45 disabled:pointer-events-none cursor-pointer ${
-              isBombMode
-                ? 'bg-rose-600 border-rose-200 ring-2 ring-rose-400'
-                : 'bg-gradient-to-r from-amber-600 to-rose-600 hover:from-amber-500 hover:to-rose-500 border-amber-300/40'
+          <div className="my-auto py-4 flex flex-col items-center text-center gap-5">
+            <div
+              className={`w-28 h-28 sm:w-32 sm:h-32 rounded-2xl overflow-hidden border-2 shadow-lg shrink-0 transition-colors ${
+                isStorm ? 'border-[#5EEAD4] bg-[#072636]' : 'border-[#E2A83E] bg-white'
+              }`}
+            >
+              <img
+                src={emblemCrestUrl}
+                alt={t.gameTitle}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </div>
+
+            <div className="max-w-lg">
+              <h1
+                className={`font-display text-2xl sm:text-4xl font-extrabold tracking-tight text-balance transition-colors ${
+                  isStorm ? 'text-[#5EEAD4]' : 'text-[#1E293B]'
+                }`}
+              >
+                {t.gameTitle}
+              </h1>
+              <p className={`mt-2 text-sm sm:text-base leading-relaxed ${isStorm ? 'text-cyan-100/85' : 'text-[#475569]'}`}>
+                {t.subtitle}
+              </p>
+            </div>
+
+            <div className="w-full max-w-xl grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
+              <button
+                type="button"
+                onClick={() => setMode('classic')}
+                className={`p-4 rounded-xl border-2 shadow-sm transition-all cursor-pointer ${
+                  mode === 'classic'
+                    ? 'bg-[#FFFBEB] border-[#F59E0B] text-[#1E293B]'
+                    : isStorm
+                    ? 'bg-[#082433]/75 border-teal-400/25 hover:border-amber-300/60 text-slate-200'
+                    : 'bg-white/90 border-[#DFCFAF] hover:border-[#D99B38] text-[#1E293B]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-display text-sm font-bold">
+                    {t.modeClassicTitle}
+                  </span>
+                  <span className={`font-mono-num text-xs font-bold ${mode === 'classic' ? 'text-[#B45309]' : 'text-amber-300'}`}>
+                    {t.best}: {profile.bestClassic}
+                  </span>
+                </div>
+                <p className={`mt-1.5 text-xs leading-snug ${mode === 'classic' ? 'text-[#475569]' : 'text-cyan-100/75'}`}>
+                  {t.modeClassicDesc}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode('tide')}
+                className={`p-4 rounded-xl border-2 shadow-sm transition-all cursor-pointer ${
+                  mode === 'tide'
+                    ? 'bg-gradient-to-br from-[#083044] to-[#1D1652] border-[#5EEAD4] text-white shadow-md'
+                    : 'bg-white/90 border-[#B8DCE5] hover:border-[#2DD4BF] text-[#0F172A]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`font-display text-sm font-bold ${mode === 'tide' ? 'text-[#5EEAD4]' : 'text-[#0F172A]'}`}>
+                    {t.modeTideTitle}
+                  </span>
+                  <span className={`font-mono-num text-xs font-bold ${mode === 'tide' ? 'text-[#F472B6]' : 'text-[#0D9488]'}`}>
+                    {t.best}: {profile.bestTide}
+                  </span>
+                </div>
+                <p className={`mt-1.5 text-xs leading-snug ${mode === 'tide' ? 'text-cyan-100/90' : 'text-[#475569]'}`}>
+                  {t.modeTideDesc}
+                </p>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-3 w-full max-w-md">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.unlock();
+                  resetBoardForPlay(mode);
+                }}
+                className={`flex-1 min-w-[180px] h-12 px-6 rounded-xl font-display text-sm sm:text-base font-bold shadow-md transition-transform active:scale-95 whitespace-nowrap shrink-0 cursor-pointer ${
+                  isStorm
+                    ? 'bg-gradient-to-r from-[#2DD4BF] to-[#38BDF8] hover:from-[#5EEAD4] hover:to-[#67E8F9] text-[#042F2E]'
+                    : 'bg-[#F59E0B] hover:bg-[#FBBF24] text-[#261602]'
+                }`}
+              >
+                {t.playBtn}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowAtlas(true)}
+                className={`h-12 px-5 rounded-xl border text-sm font-bold shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isStorm
+                    ? 'bg-[#072636]/90 hover:bg-[#0A3449] border-teal-400/50 text-teal-100'
+                    : 'bg-white hover:bg-[#FFFBEB] border-[#D8C5A0] text-[#1E293B]'
+                }`}
+              >
+                {t.atlasBtn}
+              </button>
+            </div>
+          </div>
+
+          <footer
+            className={`pt-2 border-t flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs ${
+              isStorm ? 'border-teal-400/25 text-cyan-100/70' : 'border-[#DFCFAF] text-[#64748B]'
             }`}
           >
-            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-              <svg className="w-5 h-5 shrink-0 text-amber-100" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <circle cx="11" cy="13" r="7" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M16 8l3-3m0 0l2 1m-2-1l-1-2" />
-              </svg>
-              <span className="text-sm sm:text-base truncate whitespace-nowrap">{t.bombBtn}</span>
+            <span className="font-mono-num">
+              {t.statsOrders}: {profile.ordersCompleted}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono-num">
+              {t.statsMerges}: {profile.totalMerges}
+            </span>
+            <span aria-hidden="true" className="hidden sm:inline">·</span>
+            <span className="hidden sm:inline">{t.controlsHint}</span>
+          </footer>
+        </main>
+      )}
+
+      {/* ACTIVE GAMEPLAY WORKBENCH */}
+      {screen !== 'TITLE' && (
+        <div
+          className={`relative z-10 flex-1 w-full max-w-5xl mx-auto flex flex-col lg:flex-row items-stretch min-h-0 px-2.5 sm:px-4 pb-2 gap-2.5 lg:gap-6 ${
+            hasNativeCapsule ? 'pt-10 lg:pt-2' : 'pt-2'
+          }`}
+        >
+          {/* MAIN COLUMN */}
+          <div className="flex-1 flex flex-col min-h-0 min-w-0">
+            <header
+              className={`lg:hidden flex items-center justify-between gap-2 pb-1.5 border-b shrink-0 ${
+                isStorm ? 'border-teal-400/30' : isDarkSpace ? 'border-indigo-400/30' : 'border-[#DFCFAF]'
+              }`}
+            >
+              <div className="flex items-baseline gap-3 min-w-0">
+                <div>
+                  <div className={`text-[10px] font-bold ${isStorm ? 'text-teal-200' : isDarkSpace ? 'text-cyan-200' : 'text-[#64748B]'}`}>
+                    {t.score}
+                  </div>
+                  <div
+                    className={`font-mono-num text-lg font-bold leading-none ${
+                      isDarkSpace ? 'text-white' : 'text-[#1E293B]'
+                    }`}
+                  >
+                    {score}
+                  </div>
+                </div>
+                <div className={`h-6 w-px ${isStorm ? 'bg-teal-400/30' : isDarkSpace ? 'bg-indigo-400/30' : 'bg-[#DFCFAF]'}`} aria-hidden="true" />
+                <div>
+                  <div className={`text-[10px] font-bold ${isStorm ? 'text-pink-300' : isDarkSpace ? 'text-amber-300' : 'text-[#B45309]'}`}>
+                    {t.best}
+                  </div>
+                  <div
+                    className={`font-mono-num text-base font-bold leading-none ${
+                      isStorm ? 'text-teal-300' : isDarkSpace ? 'text-amber-300' : 'text-[#D97706]'
+                    }`}
+                  >
+                    {currentBest}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleHoldSwap}
+                  disabled={!canSwapHold || isChiselMode}
+                  title={t.hold}
+                  className={`h-11 px-2 rounded-lg border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-xs ${
+                    isDarkSpace
+                      ? canSwapHold
+                        ? isStorm
+                          ? 'bg-[#072636]/90 border-teal-300/60 text-white'
+                          : 'bg-indigo-950/85 border-cyan-300/60 text-white'
+                        : 'bg-slate-900/50 border-teal-500/25 opacity-55'
+                      : canSwapHold
+                      ? 'bg-white border-[#D99B38] hover:bg-[#FFFBEB]'
+                      : 'bg-white/60 border-[#DFCFAF] opacity-55'
+                  }`}
+                >
+                  <span className={`text-[10px] font-bold ${isDarkSpace ? 'text-cyan-200' : 'text-[#64748B]'}`}>
+                    {t.hold}
+                  </span>
+                  {holdLevel !== null ? (
+                    <GemSwatchCanvas level={holdLevel} size={26} isCosmic={isCosmicArena} isStormMode={isStorm} />
+                  ) : (
+                    <span className={`w-[26px] h-[26px] rounded border border-dashed flex items-center justify-center text-[11px] ${isStorm ? 'border-teal-400 text-teal-300' : 'border-[#D99B38] text-[#F59E0B]'}`}>
+                      ⇄
+                    </span>
+                  )}
+                </button>
+
+                <div
+                  className={`h-11 px-2 rounded-lg border flex items-center gap-1 shrink-0 shadow-xs ${
+                    isStorm
+                      ? 'bg-[#072636]/90 border-pink-400/50'
+                      : isDarkSpace
+                      ? 'bg-indigo-950/85 border-fuchsia-400/50'
+                      : 'bg-white/90 border-[#DFCFAF]'
+                  }`}
+                >
+                  <span className={`text-[10px] font-bold ${isDarkSpace ? 'text-cyan-200' : 'text-[#64748B]'}`}>
+                    {t.next}
+                  </span>
+                  <GemSwatchCanvas
+                    level={nextLevel}
+                    size={26}
+                    isGilded={surgePercent >= 100}
+                    isCosmic={isCosmicArena}
+                    isStormMode={isStorm}
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  aria-label={isMuted ? t.soundOff : t.soundOn}
+                  className={`h-11 w-10 rounded-lg border flex items-center justify-center shadow-xs cursor-pointer shrink-0 ${
+                    isStorm
+                      ? 'bg-[#072636]/90 border-teal-400/40 text-white'
+                      : isDarkSpace
+                      ? 'bg-indigo-950/85 border-indigo-400/40 text-white'
+                      : 'bg-white/90 border-[#DFCFAF] text-[#1E293B]'
+                  }`}
+                >
+                  {isMuted ? (
+                    <svg className="w-4 h-4 text-[#FB7185]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM22 9l-6 6M16 9l6 6" />
+                    </svg>
+                  ) : (
+                    <svg className={`w-4 h-4 ${isStorm ? 'text-[#5EEAD4]' : 'text-[#FBBF24]'}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07" />
+                    </svg>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleTogglePause}
+                  aria-label={t.pauseBtn}
+                  className={`h-11 w-10 rounded-lg border flex items-center justify-center shadow-xs cursor-pointer shrink-0 ${
+                    isStorm
+                      ? 'bg-[#072636]/90 border-teal-400/40 text-white'
+                      : isDarkSpace
+                      ? 'bg-indigo-950/85 border-indigo-400/40 text-white'
+                      : 'bg-white/90 border-[#DFCFAF] text-[#1E293B]'
+                  }`}
+                >
+                  <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+                    <rect x="6" y="5" width="4" height="14" rx="1" />
+                    <rect x="14" y="5" width="4" height="14" rx="1" />
+                  </svg>
+                </button>
+              </div>
+            </header>
+
+            {/* Mobile Goal & Spark Strip */}
+            <div
+              className={`lg:hidden py-1.5 flex items-center justify-between gap-2 text-xs border-b shrink-0 ${
+                isStorm ? 'border-teal-400/30' : isDarkSpace ? 'border-indigo-400/30' : 'border-[#DFCFAF]'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                {activeOrder.kind === 'merge_tier' ? (
+                  <>
+                    <GemSwatchCanvas level={activeOrder.targetLevel} size={22} isCosmic={isCosmicArena} isStormMode={isStorm} />
+                    <span className={`truncate font-bold ${isDarkSpace ? 'text-white' : 'text-[#1E293B]'}`}>
+                      {t.orderMerge}: {lang === 'RU' ? orderGemSpec.nameRu : orderGemSpec.nameEn}
+                    </span>
+                  </>
+                ) : (
+                  <span className={`truncate font-bold ${isDarkSpace ? 'text-white' : 'text-[#1E293B]'}`}>
+                    {t.orderCombo} ×{activeOrder.targetCount}
+                  </span>
+                )}
+                <span className={`font-mono-num font-bold shrink-0 ${isStorm ? 'text-teal-300' : isDarkSpace ? 'text-amber-300' : 'text-[#B45309]'}`}>
+                  {activeOrder.progress}/{activeOrder.targetCount}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {mode === 'tide' && (
+                  <span className={`font-mono-num text-[11px] font-bold ${tideState.active ? 'text-[#F472B6]' : 'text-[#5EEAD4]'}`}>
+                    {tideState.active
+                      ? tideState.dir === 1
+                        ? t.tideRight
+                        : t.tideLeft
+                      : `${t.tideSoon}: ${tideState.dropsLeft}`}
+                  </span>
+                )}
+                <div className="flex items-center gap-1.5">
+                  <span className={`text-[11px] font-semibold ${isDarkSpace ? 'text-cyan-200' : 'text-[#64748B]'}`}>
+                    {t.surgeLabel}
+                  </span>
+                  <div
+                    className={`w-14 h-2.5 rounded-sm border overflow-hidden ${
+                      isStorm
+                        ? 'bg-[#041824] border-teal-400/45'
+                        : isDarkSpace
+                        ? 'bg-indigo-950 border-cyan-400/40'
+                        : 'bg-white border-[#D8C5A0]'
+                    }`}
+                  >
+                    <div
+                      className={`h-full transition-all duration-200 ${isStorm ? 'bg-[#2DD4BF]' : 'bg-[#F59E0B]'}`}
+                      style={{ width: `${Math.min(100, surgePercent)}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
 
-            {bombCharges > 0 ? (
-              <span className="flex items-center justify-center bg-rose-950/60 border border-amber-200/40 px-2.5 py-1 rounded-lg text-xs font-extrabold text-amber-100 tabular-nums whitespace-nowrap shrink-0">
-                ×{bombCharges}
-              </span>
-            ) : (
-              <span className="flex items-center gap-1 bg-black/30 px-2 py-1 rounded-lg text-[11px] font-semibold text-amber-100 whitespace-nowrap shrink-0">
-                <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M4 5a2 2 0 00-2 2v10a2 2 0 002 2h11a2 2 0 002-2v-3.5l4 3v-9l-4 3V7a2 2 0 00-2-2H4z" />
-                </svg>
-                <span className="tabular-nums">+2</span>
-                <span className="hidden min-[400px]:inline">· {t.adBadge}</span>
-              </span>
+            {isChiselMode && (
+              <div className="my-1 px-3 py-1.5 rounded-lg bg-[#E11D48] text-white text-xs font-bold flex items-center justify-between gap-2 shadow-sm shrink-0">
+                <span className="truncate">{t.chiselBanner}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    gameRef.current.isChiselMode = false;
+                    setIsChiselMode(false);
+                  }}
+                  className="px-2.5 py-1 rounded bg-[#9F1239] hover:bg-[#881337] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {t.cancelBtn}
+                </button>
+              </div>
             )}
-          </button>
-        </div>
-      </footer>
 
-      {/* МОДАЛЬНОЕ ОКНО GAME OVER С ГЛАВНОЙ КНОПКОЙ «ВТОРОЙ ШАНС (ЗА РЕКЛАМУ)» И КНОПКОЙ «ЗАНОВО» */}
-      {isGameOver && (
-        <div className="fixed inset-0 z-40 bg-slate-950/85 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-slate-900 border border-sky-500/40 rounded-2xl p-6 shadow-2xl flex flex-col items-center text-center">
-            <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/40 flex items-center justify-center text-rose-400 mb-3">
-              <svg className="w-8 h-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
-              </svg>
+            {/* Main Glass Jar Canvas */}
+            <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden">
+              <canvas
+                ref={mainCanvasRef}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
+                className={`w-full h-full block ${isChiselMode ? 'cursor-crosshair' : 'cursor-pointer'}`}
+              />
             </div>
 
-            <h2 className="text-2xl font-extrabold text-white tracking-tight">
-              {t.gameOverTitle}
-            </h2>
-            <p className="text-sm text-slate-400 mt-1 mb-5">
-              {t.gameOverSubtitle}
+            {/* Mobile Bottom Panel */}
+            <footer className="lg:hidden pt-1 pb-1.5 flex flex-col gap-2 shrink-0">
+              <div
+                className={`flex items-center justify-between gap-0.5 px-1.5 py-1 rounded-xl border shadow-xs ${
+                  isStorm
+                    ? 'bg-[#072636]/90 border-teal-400/40'
+                    : isDarkSpace
+                    ? 'bg-indigo-950/85 border-indigo-400/40'
+                    : 'bg-white/85 border-[#DFCFAF]'
+                }`}
+              >
+                {GEM_TIERS.map((spec, idx) => (
+                  <div
+                    key={spec.level}
+                    title={`${spec.roman}. ${lang === 'RU' ? spec.nameRu : spec.nameEn}`}
+                    className="flex items-center justify-center"
+                  >
+                    <GemSwatchCanvas
+                      level={idx}
+                      size={23}
+                      locked={idx > profile.unlockedMaxLevel}
+                      isCosmic={isCosmicArena}
+                      isStormMode={isStorm}
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleShakeTool}
+                  disabled={gemCount === 0}
+                  className="h-12 px-3 rounded-xl bg-[#E7F9F1] hover:bg-[#D4F4E5] disabled:opacity-45 disabled:pointer-events-none border-2 border-[#34D399] text-[#065F46] font-bold flex items-center justify-between gap-2 shadow-xs transition-transform active:scale-95 cursor-pointer"
+                >
+                  <span className="text-sm truncate whitespace-nowrap">{t.shakeBtn}</span>
+                  <span className="font-mono-num text-xs font-extrabold text-[#047857] whitespace-nowrap shrink-0">
+                    {shakeCharges > 0 ? `×${shakeCharges}` : `+7 · ${t.adShort}`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleChiselTool}
+                  disabled={gemCount === 0 && !isChiselMode}
+                  className={`h-12 px-3 rounded-xl border-2 font-bold flex items-center justify-between gap-2 shadow-xs transition-transform active:scale-95 disabled:opacity-45 disabled:pointer-events-none cursor-pointer ${
+                    isChiselMode
+                      ? 'bg-[#E11D48] border-[#9F1239] text-white'
+                      : 'bg-[#FFF0F3] hover:bg-[#FFE0E6] border-[#FB7185] text-[#9F1239]'
+                  }`}
+                >
+                  <span className="text-sm truncate whitespace-nowrap">{t.chiselBtn}</span>
+                  <span
+                    className={`font-mono-num text-xs font-extrabold whitespace-nowrap shrink-0 ${
+                      isChiselMode ? 'text-white' : 'text-[#BE123C]'
+                    }`}
+                  >
+                    {chiselCharges > 0 ? `×${chiselCharges}` : `+3 · ${t.adShort}`}
+                  </span>
+                </button>
+              </div>
+            </footer>
+          </div>
+
+          {/* DESKTOP SIDEBAR LEDGER */}
+          <aside
+            className={`hidden lg:flex w-80 shrink-0 flex-col justify-between py-3 px-4 rounded-2xl border shadow-md transition-colors duration-700 ${
+              isStorm
+                ? 'bg-[#06202E]/92 border-teal-400/45 text-white'
+                : isDarkSpace
+                ? 'bg-[#0F1338]/90 border-cyan-400/40 text-white'
+                : 'bg-white/92 border-[#DFCFAF] text-[#1E293B]'
+            }`}
+          >
+            <div className="flex flex-col gap-4">
+              <div
+                className={`flex items-center justify-between gap-2 pb-3 border-b ${
+                  isStorm ? 'border-teal-400/30' : isDarkSpace ? 'border-indigo-400/30' : 'border-[#EFE3CC]'
+                }`}
+              >
+                <span className={`font-display text-sm font-bold truncate ${isStorm ? 'text-[#5EEAD4]' : isDarkSpace ? 'text-amber-300' : 'text-[#1E293B]'}`}>
+                  {isStorm ? t.modeTideTitle : t.gameTitle}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={toggleLang}
+                    className={`h-9 px-2.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
+                      isStorm
+                        ? 'bg-[#0A3042] border-teal-400/40 text-white hover:border-teal-300'
+                        : isDarkSpace
+                        ? 'bg-indigo-900/80 border-indigo-400/40 text-white hover:border-cyan-300'
+                        : 'bg-[#FAF5EB] border-[#DFCFAF] hover:border-[#D97706] text-[#1E293B]'
+                    }`}
+                  >
+                    {lang}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleMute}
+                    aria-label={isMuted ? t.soundOff : t.soundOn}
+                    className={`h-9 w-9 rounded-lg border flex items-center justify-center cursor-pointer ${
+                      isStorm
+                        ? 'bg-[#0A3042] border-teal-400/40 hover:border-teal-300'
+                        : isDarkSpace
+                        ? 'bg-indigo-900/80 border-indigo-400/40 hover:border-cyan-300'
+                        : 'bg-[#FAF5EB] border-[#DFCFAF] hover:border-[#D97706]'
+                    }`}
+                  >
+                    {isMuted ? (
+                      <svg className="w-4 h-4 text-[#FB7185]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM22 9l-6 6M16 9l6 6" />
+                      </svg>
+                    ) : (
+                      <svg className={`w-4 h-4 ${isStorm ? 'text-[#5EEAD4]' : 'text-[#FBBF24]'}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07" />
+                      </svg>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTogglePause}
+                    aria-label={t.pauseBtn}
+                    className={`h-9 px-2.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
+                      isStorm
+                        ? 'bg-[#0A3042] border-teal-400/40 text-white hover:border-teal-300'
+                        : isDarkSpace
+                        ? 'bg-indigo-900/80 border-indigo-400/40 text-white hover:border-cyan-300'
+                        : 'bg-[#FAF5EB] border-[#DFCFAF] hover:border-[#D97706] text-[#1E293B]'
+                    }`}
+                  >
+                    {t.pauseBtn}
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className={`grid grid-cols-2 gap-4 pb-3 border-b ${
+                  isStorm ? 'border-teal-400/30' : isDarkSpace ? 'border-indigo-400/30' : 'border-[#EFE3CC]'
+                }`}
+              >
+                <div>
+                  <div className={`text-xs font-bold ${isStorm ? 'text-teal-200' : isDarkSpace ? 'text-cyan-200' : 'text-[#64748B]'}`}>{t.score}</div>
+                  <div className={`font-mono-num text-2xl font-bold mt-0.5 ${isDarkSpace ? 'text-white' : 'text-[#1E293B]'}`}>
+                    {score}
+                  </div>
+                </div>
+                <div>
+                  <div className={`text-xs font-bold ${isStorm ? 'text-pink-300' : isDarkSpace ? 'text-amber-300' : 'text-[#B45309]'}`}>{t.best}</div>
+                  <div className={`font-mono-num text-2xl font-bold mt-0.5 ${isStorm ? 'text-teal-300' : isDarkSpace ? 'text-amber-300' : 'text-[#D97706]'}`}>
+                    {currentBest}
+                  </div>
+                </div>
+              </div>
+
+              <div
+                className={`grid grid-cols-2 gap-3 pb-3 border-b ${
+                  isStorm ? 'border-teal-400/30' : isDarkSpace ? 'border-indigo-400/30' : 'border-[#EFE3CC]'
+                }`}
+              >
+                <div
+                  className={`p-2.5 rounded-xl border flex flex-col items-center gap-1.5 ${
+                    isStorm
+                      ? 'bg-[#072636]/80 border-teal-400/35'
+                      : isDarkSpace
+                      ? 'bg-indigo-950/75 border-cyan-400/35'
+                      : 'bg-[#F8FAFC] border-[#E2E8F0]'
+                  }`}
+                >
+                  <span className={`text-xs font-bold ${isDarkSpace ? 'text-cyan-200' : 'text-[#64748B]'}`}>{t.next}</span>
+                  <GemSwatchCanvas
+                    level={nextLevel}
+                    size={42}
+                    isGilded={surgePercent >= 100}
+                    isCosmic={isCosmicArena}
+                    isStormMode={isStorm}
+                  />
+                  <span className={`text-[11px] font-semibold truncate max-w-full ${isDarkSpace ? 'text-slate-100' : 'text-[#334155]'}`}>
+                    {lang === 'RU' ? GEM_TIERS[nextLevel].nameRu : GEM_TIERS[nextLevel].nameEn}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleHoldSwap}
+                  disabled={!canSwapHold || isChiselMode}
+                  className={`p-2.5 rounded-xl border-2 flex flex-col items-center gap-1.5 transition-colors cursor-pointer ${
+                    isDarkSpace
+                      ? canSwapHold
+                        ? isStorm
+                          ? 'bg-[#072636]/90 border-teal-300/70 hover:bg-[#0A3247]'
+                          : 'bg-indigo-950/85 border-amber-300/70 hover:bg-indigo-900/90'
+                        : 'bg-slate-900/50 border-indigo-500/30 opacity-60'
+                      : canSwapHold
+                      ? 'bg-[#FFFBEB] border-[#F59E0B] hover:bg-[#FEF3C7]'
+                      : 'bg-[#F8FAFC] border-[#E2E8F0] opacity-60'
+                  }`}
+                >
+                  <span className={`text-xs font-bold ${isStorm ? 'text-teal-300' : isDarkSpace ? 'text-amber-300' : 'text-[#B45309]'}`}>
+                    {t.hold} (Space)
+                  </span>
+                  {holdLevel !== null ? (
+                    <>
+                      <GemSwatchCanvas level={holdLevel} size={42} isCosmic={isCosmicArena} isStormMode={isStorm} />
+                      <span className={`text-[11px] font-semibold truncate max-w-full ${isDarkSpace ? 'text-slate-100' : 'text-[#334155]'}`}>
+                        {lang === 'RU' ? GEM_TIERS[holdLevel].nameRu : GEM_TIERS[holdLevel].nameEn}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <div className={`w-[42px] h-[42px] rounded-lg border border-dashed flex items-center justify-center text-sm ${isStorm ? 'border-teal-400 text-teal-300' : 'border-[#D99B38] text-[#F59E0B]'}`}>
+                        ⇄
+                      </div>
+                      <span className="text-[11px] text-[#94A3B8]">—</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div
+                className={`flex flex-col gap-2.5 pb-3 border-b ${
+                  isStorm ? 'border-teal-400/30' : isDarkSpace ? 'border-indigo-400/30' : 'border-[#EFE3CC]'
+                }`}
+              >
+                <div className="flex items-center justify-between text-xs">
+                  <span className={`font-bold ${isDarkSpace ? 'text-cyan-200' : 'text-[#64748B]'}`}>{t.orderLabel}</span>
+                  <span className={`font-mono-num font-bold ${isStorm ? 'text-teal-300' : isDarkSpace ? 'text-amber-300' : 'text-[#B45309]'}`}>
+                    +{activeOrder.bonusPoints}
+                  </span>
+                </div>
+
+                <div
+                  className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                    isStorm
+                      ? 'bg-[#072636]/80 border-pink-400/35'
+                      : isDarkSpace
+                      ? 'bg-indigo-950/75 border-fuchsia-400/35'
+                      : 'bg-[#FAF5EB] border-[#E5D3B3]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {activeOrder.kind === 'merge_tier' && (
+                      <GemSwatchCanvas level={activeOrder.targetLevel} size={30} isCosmic={isCosmicArena} isStormMode={isStorm} />
+                    )}
+                    <span className={`text-xs font-bold truncate ${isDarkSpace ? 'text-white' : 'text-[#1E293B]'}`}>
+                      {activeOrder.kind === 'merge_tier'
+                        ? `${t.orderMerge}: ${lang === 'RU' ? orderGemSpec.nameRu : orderGemSpec.nameEn}`
+                        : `${t.orderCombo} ×${activeOrder.targetCount}`}
+                    </span>
+                  </div>
+                  <span className={`font-mono-num text-sm font-bold shrink-0 ${isStorm ? 'text-teal-300' : isDarkSpace ? 'text-amber-300' : 'text-[#B45309]'}`}>
+                    {activeOrder.progress}/{activeOrder.targetCount}
+                  </span>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className={`font-semibold ${isDarkSpace ? 'text-cyan-200' : 'text-[#64748B]'}`}>{t.surgeLabel}</span>
+                    <span className={`font-mono-num font-bold ${isStorm ? 'text-teal-300' : isDarkSpace ? 'text-amber-300' : 'text-[#B45309]'}`}>
+                      {surgePercent >= 100 ? t.surgeReady : `${surgePercent}%`}
+                    </span>
+                  </div>
+                  <div
+                    className={`w-full h-2.5 rounded-sm border overflow-hidden ${
+                      isStorm
+                        ? 'bg-[#041824] border-teal-400/45'
+                        : isDarkSpace
+                        ? 'bg-indigo-950 border-cyan-400/40'
+                        : 'bg-[#F1F5F9] border-[#D8C5A0]'
+                    }`}
+                  >
+                    <div
+                      className={`h-full transition-all duration-200 ${isStorm ? 'bg-[#2DD4BF]' : 'bg-[#F59E0B]'}`}
+                      style={{ width: `${Math.min(100, surgePercent)}%` }}
+                    />
+                  </div>
+                </div>
+
+                {mode === 'tide' && (
+                  <div className={`flex items-center justify-between text-xs pt-1 ${tideState.active ? 'text-[#F472B6]' : 'text-[#5EEAD4]'}`}>
+                    <span className="font-semibold">{t.modeTideTitle}</span>
+                    <span className="font-mono-num font-bold">
+                      {tideState.active
+                        ? tideState.dir === 1
+                          ? t.tideRight
+                          : t.tideLeft
+                        : `${t.tideSoon}: ${tideState.dropsLeft}`}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={handleShakeTool}
+                  disabled={gemCount === 0}
+                  className="h-11 px-3.5 rounded-xl bg-[#E7F9F1] hover:bg-[#D4F4E5] disabled:opacity-45 disabled:pointer-events-none border-2 border-[#34D399] text-[#065F46] font-bold flex items-center justify-between gap-2 transition-transform active:scale-95 cursor-pointer"
+                >
+                  <span className="text-sm whitespace-nowrap">{t.shakeBtn}</span>
+                  <span className="font-mono-num text-xs font-extrabold text-[#047857] whitespace-nowrap shrink-0">
+                    {shakeCharges > 0 ? `×${shakeCharges}` : `+7 · ${t.adShort}`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleChiselTool}
+                  disabled={gemCount === 0 && !isChiselMode}
+                  className={`h-11 px-3.5 rounded-xl border-2 font-bold flex items-center justify-between gap-2 transition-transform active:scale-95 disabled:opacity-45 disabled:pointer-events-none cursor-pointer ${
+                    isChiselMode
+                      ? 'bg-[#E11D48] border-[#9F1239] text-white'
+                      : 'bg-[#FFF0F3] hover:bg-[#FFE0E6] border-[#FB7185] text-[#9F1239]'
+                  }`}
+                >
+                  <span className="text-sm whitespace-nowrap">{t.chiselBtn}</span>
+                  <span
+                    className={`font-mono-num text-xs font-extrabold whitespace-nowrap shrink-0 ${
+                      isChiselMode ? 'text-white' : 'text-[#BE123C]'
+                    }`}
+                  >
+                    {chiselCharges > 0 ? `×${chiselCharges}` : `+3 · ${t.adShort}`}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className={`pt-3 border-t flex flex-col gap-2 ${isStorm ? 'border-teal-400/30' : isDarkSpace ? 'border-indigo-400/30' : 'border-[#EFE3CC]'}`}>
+              <div className="flex items-center justify-between text-xs">
+                <span className={`font-bold ${isDarkSpace ? 'text-cyan-200' : 'text-[#64748B]'}`}>{t.scaleLabel}</span>
+                <button
+                  type="button"
+                  onClick={() => setShowAtlas(true)}
+                  className={`hover:underline font-bold cursor-pointer whitespace-nowrap ${
+                    isStorm ? 'text-teal-300' : isDarkSpace ? 'text-amber-300' : 'text-[#B45309]'
+                  }`}
+                >
+                  {t.atlasBtn}
+                </button>
+              </div>
+              <div className="grid grid-cols-6 gap-1">
+                {GEM_TIERS.map((spec, idx) => (
+                  <div
+                    key={spec.level}
+                    title={`${spec.roman}. ${lang === 'RU' ? spec.nameRu : spec.nameEn}`}
+                    className="flex items-center justify-center p-0.5"
+                  >
+                    <GemSwatchCanvas
+                      level={idx}
+                      size={27}
+                      locked={idx > profile.unlockedMaxLevel}
+                      isCosmic={isCosmicArena}
+                      isStormMode={isStorm}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* PAUSE MODAL */}
+      {screen === 'PAUSED' && (
+        <div className="fixed inset-0 z-40 bg-[#050816]/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-sm rounded-2xl border-2 p-6 shadow-2xl flex flex-col gap-3 text-center ${
+              isDarkSpace
+                ? isStorm
+                  ? 'bg-[#072230] border-teal-400/60 text-white'
+                  : 'bg-[#12133B] border-cyan-400/50 text-white'
+                : 'bg-white border-[#E2C58E] text-[#1E293B]'
+            }`}
+          >
+            <h2 className="font-display text-xl font-bold">{t.pauseTitle}</h2>
+            <p className={`font-mono-num text-sm ${isDarkSpace ? 'text-cyan-200/90' : 'text-[#475569]'}`}>
+              {t.score}: {score} · {t.best}: {currentBest}
             </p>
 
-            {/* Табло результатов */}
-            <div className="w-full grid grid-cols-2 gap-3 mb-6">
-              <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3">
-                <div className="text-xs font-bold text-slate-400 uppercase">{t.finalScore}</div>
-                <div className="text-2xl font-extrabold text-white tabular-nums mt-0.5">{score}</div>
-              </div>
-              <div className="bg-slate-950/80 border border-amber-500/30 rounded-xl p-3">
-                <div className="text-xs font-bold text-amber-400 uppercase">
-                  {score >= bestScore && score > 0 ? t.newRecord : t.bestScore}
-                </div>
-                <div className="text-2xl font-extrabold text-amber-300 tabular-nums mt-0.5">{bestScore}</div>
-              </div>
-            </div>
-
-            {/* ГЛАВНАЯ КНОПКА: «Второй шанс (За рекламу)» */}
             <button
               type="button"
-              onClick={handleSecondChance}
-              className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-extrabold text-base flex items-center justify-center gap-2.5 shadow-lg transition-transform active:scale-95 cursor-pointer"
+              onClick={handleTogglePause}
+              className={`mt-2 h-11 rounded-xl font-display text-sm font-bold cursor-pointer whitespace-nowrap ${
+                isStorm
+                  ? 'bg-gradient-to-r from-[#2DD4BF] to-[#38BDF8] hover:from-[#5EEAD4] hover:to-[#67E8F9] text-[#042F2E]'
+                  : 'bg-[#F59E0B] hover:bg-[#FBBF24] text-[#261602]'
+              }`}
             >
-              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M4 5a2 2 0 00-2 2v10a2 2 0 002 2h11a2 2 0 002-2v-3.5l4 3v-9l-4 3V7a2 2 0 00-2-2H4z" />
-              </svg>
-              <span className="whitespace-nowrap">{t.secondChanceBtn}</span>
+              {t.resumeBtn}
             </button>
-            <span className="text-xs text-slate-400 mt-1.5 mb-4">
-              {t.secondChanceSub}
-            </span>
-
-            {/* ВТОРАЯ КНОПКА ПОД НЕЙ: «Заново» */}
             <button
               type="button"
-              onClick={handleRestartGame}
-              className="w-full py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-sm transition-transform active:scale-95 cursor-pointer whitespace-nowrap"
+              onClick={() => setShowAtlas(true)}
+              className={`h-11 rounded-xl border text-sm font-bold cursor-pointer whitespace-nowrap ${
+                isDarkSpace
+                  ? 'bg-white/10 hover:bg-white/15 border-white/20 text-white'
+                  : 'bg-[#FAF5EB] hover:bg-[#F3E9D2] border-[#DFCFAF] text-[#1E293B]'
+              }`}
+            >
+              {t.atlasBtn}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowRules(true)}
+              className={`h-11 rounded-xl border text-sm font-bold cursor-pointer whitespace-nowrap ${
+                isDarkSpace
+                  ? 'bg-white/10 hover:bg-white/15 border-white/20 text-white'
+                  : 'bg-[#FAF5EB] hover:bg-[#F3E9D2] border-[#DFCFAF] text-[#1E293B]'
+              }`}
+            >
+              {t.howToBtn}
+            </button>
+            <button
+              type="button"
+              onClick={handleRestartWithAd}
+              className={`h-11 rounded-xl border text-sm font-bold cursor-pointer whitespace-nowrap ${
+                isDarkSpace
+                  ? 'bg-white/10 hover:bg-white/15 border-white/20 text-white'
+                  : 'bg-[#FAF5EB] hover:bg-[#F3E9D2] border-[#DFCFAF] text-[#1E293B]'
+              }`}
             >
               {t.restartBtn}
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                gameRef.current.screen = 'TITLE';
+                setIsCosmicArena(false);
+                setScreen('TITLE');
+                vkPlatform.gameplayStop();
+              }}
+              className={`h-10 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap ${
+                isDarkSpace ? 'text-cyan-200/75 hover:text-white' : 'text-[#64748B] hover:text-[#1E293B]'
+              }`}
+            >
+              {t.menuBtn}
+            </button>
           </div>
         </div>
       )}
 
-      {/* ВСПЛЫВАЮЩЕЕ УВЕДОМЛЕНИЕ ПРИ НЕДОСТУПНОСТИ РЕКЛАМЫ ВК */}
-      {toastMessage && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-900/95 border border-rose-500/60 text-rose-100 text-xs sm:text-sm font-bold shadow-xl flex items-center gap-2.5 max-w-[92vw]">
-          <svg className="w-4 h-4 text-rose-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-            <circle cx="12" cy="12" r="10" />
-            <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01" />
-          </svg>
-          <span>{toastMessage}</span>
+      {/* GAME OVER MODAL */}
+      {screen === 'GAME_OVER' && (
+        <div className="fixed inset-0 z-40 bg-[#050816]/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-md rounded-2xl border-2 p-6 shadow-2xl flex flex-col items-center text-center ${
+              isDarkSpace
+                ? isStorm
+                  ? 'bg-[#072230] border-teal-400/60 text-white'
+                  : 'bg-[#12133B] border-cyan-400/50 text-white'
+                : 'bg-white border-[#E2C58E] text-[#1E293B]'
+            }`}
+          >
+            <h2 className="font-display text-2xl font-extrabold text-balance">
+              {t.gameOverTitle}
+            </h2>
+            <p className={`text-sm mt-1 mb-5 ${isDarkSpace ? 'text-cyan-100/85' : 'text-[#475569]'}`}>
+              {t.gameOverSub}
+            </p>
+
+            <div
+              className={`w-full grid grid-cols-2 gap-3 mb-6 py-3 border-y ${
+                isDarkSpace ? 'border-white/15' : 'border-[#EFE3CC]'
+              }`}
+            >
+              <div>
+                <div className={`text-xs font-bold ${isDarkSpace ? 'text-cyan-200' : 'text-[#64748B]'}`}>{t.finalScore}</div>
+                <div className="font-mono-num text-2xl font-bold mt-0.5">{score}</div>
+              </div>
+              <div>
+                <div className={`text-xs font-bold ${isStorm ? 'text-teal-300' : isDarkSpace ? 'text-amber-300' : 'text-[#B45309]'}`}>
+                  {score >= currentBest && score > 0 ? t.newRecord : t.best}
+                </div>
+                <div className={`font-mono-num text-2xl font-bold mt-0.5 ${isStorm ? 'text-teal-300' : isDarkSpace ? 'text-amber-300' : 'text-[#D97706]'}`}>
+                  {currentBest}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSecondChance}
+              className={`w-full h-12 px-4 rounded-xl font-display text-sm font-bold flex items-center justify-center gap-2 shadow-md transition-transform active:scale-95 cursor-pointer whitespace-nowrap ${
+                isStorm
+                  ? 'bg-gradient-to-r from-[#2DD4BF] to-[#38BDF8] hover:from-[#5EEAD4] hover:to-[#67E8F9] text-[#042F2E]'
+                  : 'bg-[#F59E0B] hover:bg-[#FBBF24] text-[#261602]'
+              }`}
+            >
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M4 5a2 2 0 00-2 2v10a2 2 0 002 2h11a2 2 0 002-2v-3.5l4 3v-9l-4 3V7a2 2 0 00-2-2H4z" />
+              </svg>
+              <span>{t.secondChanceBtn}</span>
+            </button>
+            <span className={`text-xs mt-1.5 mb-4 ${isDarkSpace ? 'text-cyan-100/75' : 'text-[#64748B]'}`}>{t.secondChanceSub}</span>
+
+            <div className="w-full grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={handleRestartWithAd}
+                className={`h-11 px-4 rounded-xl border font-bold text-sm transition-colors cursor-pointer whitespace-nowrap ${
+                  isDarkSpace
+                    ? 'bg-white/10 hover:bg-white/15 border-white/20 text-white'
+                    : 'bg-[#FAF5EB] hover:bg-[#F3E9D2] border-[#DFCFAF] text-[#1E293B]'
+                }`}
+              >
+                {t.restartBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  gameRef.current.screen = 'TITLE';
+                  setIsCosmicArena(false);
+                  setScreen('TITLE');
+                }}
+                className={`h-11 px-4 rounded-xl border font-bold text-sm transition-colors cursor-pointer whitespace-nowrap ${
+                  isDarkSpace
+                    ? 'bg-transparent hover:bg-white/10 border-white/15 text-cyan-100'
+                    : 'bg-[#F8FAFC] hover:bg-[#F1F5F9] border-[#E2E8F0] text-[#475569]'
+                }`}
+              >
+                {t.menuBtn}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
-      {/* ИНДИКАТОР СИМУЛЯЦИИ РЕКЛАМЫ ВНЕ ВК */}
+      {/* VICTORY / UNIVERSE SUPERNOVA MODAL */}
+      {screen === 'VICTORY' && (
+        <div className="fixed inset-0 z-40 bg-[#050718]/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-md rounded-3xl border-2 p-6 shadow-2xl flex flex-col items-center text-center text-white ${
+              isStorm
+                ? 'bg-gradient-to-b from-[#062C38] via-[#0F1E3C] to-[#231044] border-[#5EEAD4]'
+                : 'bg-gradient-to-b from-[#1E1B4B] via-[#17153B] to-[#0F1035] border-[#FEF08A]'
+            }`}
+          >
+            <div
+              className={`px-3.5 py-1 rounded-lg border font-mono-num text-xs font-extrabold tracking-wide mb-3 flex items-center gap-1.5 ${
+                isStorm
+                  ? 'bg-teal-400/20 border-teal-300/60 text-teal-200'
+                  : 'bg-amber-400/20 border-amber-300/60 text-amber-200'
+              }`}
+            >
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z" />
+              </svg>
+              <span>{t.victoryBadge}</span>
+            </div>
+
+            <div
+              className={`my-1 p-2 rounded-full border shadow-lg ${
+                isStorm ? 'bg-[#041D28]/80 border-teal-300/50' : 'bg-indigo-950/70 border-cyan-300/40'
+              }`}
+            >
+              <GemSwatchCanvas level={10} size={86} isCosmic isGilded isStormMode={isStorm} />
+            </div>
+
+            <h2
+              className={`font-display text-2xl sm:text-3xl font-extrabold text-balance mt-3 ${
+                isStorm ? 'text-[#5EEAD4]' : 'text-[#FEF08A]'
+              }`}
+            >
+              {isStorm ? t.victoryStormTitle : t.victoryTitle}
+            </h2>
+            <p className="text-sm text-cyan-100/90 mt-1.5 mb-4 leading-relaxed">
+              {isStorm ? t.victoryStormSub : t.victorySub}
+            </p>
+
+            <div
+              className={`w-full rounded-xl border px-4 py-2.5 mb-4 flex items-center justify-between gap-3 ${
+                isStorm ? 'bg-[#041D28]/80 border-teal-300/35' : 'bg-indigo-950/75 border-cyan-300/35'
+              }`}
+            >
+              <span className="text-xs font-bold text-cyan-200">{t.victoryRankLabel}</span>
+              <span className={`font-display text-sm font-extrabold ${isStorm ? 'text-[#5EEAD4]' : 'text-[#FEF08A]'}`}>
+                {isStorm ? t.victoryRankStormValue : t.victoryRankValue}
+              </span>
+            </div>
+
+            <div className="w-full grid grid-cols-3 gap-2 mb-6 py-3 border-y border-indigo-400/30">
+              <div>
+                <div className="text-[11px] font-bold text-cyan-200">{t.finalScore}</div>
+                <div className="font-mono-num text-lg sm:text-xl font-bold text-white mt-0.5">{score}</div>
+              </div>
+              <div>
+                <div className={`text-[11px] font-bold ${isStorm ? 'text-teal-300' : 'text-amber-300'}`}>
+                  {score >= currentBest && score > 0 ? t.newRecord : t.best}
+                </div>
+                <div className={`font-mono-num text-lg sm:text-xl font-bold mt-0.5 ${isStorm ? 'text-teal-300' : 'text-amber-300'}`}>
+                  {currentBest}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] font-bold text-pink-200">{t.victoryMerges}</div>
+                <div className="font-mono-num text-lg sm:text-xl font-bold text-white mt-0.5">
+                  {gameRef.current.sessionMerges}
+                </div>
+              </div>
+            </div>
+
+            <div className="w-full grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={handleRestartWithAd}
+                className={`h-12 px-4 rounded-xl font-display text-sm font-bold transition-transform active:scale-95 cursor-pointer whitespace-nowrap shadow-lg ${
+                  isStorm
+                    ? 'bg-gradient-to-r from-[#2DD4BF] to-[#38BDF8] hover:from-[#5EEAD4] hover:to-[#67E8F9] text-[#042F2E]'
+                    : 'bg-[#F59E0B] hover:bg-[#FBBF24] text-[#261602]'
+                }`}
+              >
+                {t.restartBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  gameRef.current.screen = 'TITLE';
+                  setIsCosmicArena(false);
+                  setScreen('TITLE');
+                }}
+                className="h-12 px-4 rounded-xl bg-indigo-900/75 hover:bg-indigo-800/80 border border-indigo-400/50 text-white font-bold text-sm transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {t.menuBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* GEMSTONE ATLAS MODAL */}
+      {showAtlas && (
+        <div className="fixed inset-0 z-50 bg-[#050816]/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-2xl max-h-[88dvh] rounded-2xl border-2 p-5 shadow-2xl flex flex-col ${
+              isDarkSpace
+                ? isStorm
+                  ? 'bg-[#072230] border-teal-400/60 text-white'
+                  : 'bg-[#12133B] border-cyan-400/50 text-white'
+                : 'bg-white border-[#E2C58E] text-[#1E293B]'
+            }`}
+          >
+            <div className={`flex items-start justify-between gap-4 pb-3 border-b ${isDarkSpace ? 'border-white/15' : 'border-[#EFE3CC]'}`}>
+              <div>
+                <h2 className="font-display text-lg font-bold">{t.atlasTitle}</h2>
+                <p className={`text-xs mt-0.5 ${isDarkSpace ? 'text-cyan-200/85' : 'text-[#64748B]'}`}>
+                  {t.atlasSubtitle} · {profile.unlockedMaxLevel + 1}/11
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAtlas(false)}
+                className={`h-9 px-3 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 ${
+                  isDarkSpace
+                    ? 'bg-white/10 hover:bg-white/15 border-white/20 text-white'
+                    : 'bg-[#FAF5EB] hover:bg-[#F3E9D2] border-[#DFCFAF] text-[#1E293B]'
+                }`}
+              >
+                {t.closeBtn}
+              </button>
+            </div>
+
+            <div className="touch-scroll mt-4 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 pr-1">
+              {GEM_TIERS.map((spec, idx) => {
+                const locked = idx > profile.unlockedMaxLevel;
+                return (
+                  <div
+                    key={spec.level}
+                    className={`p-3 rounded-xl border flex items-center gap-3 ${
+                      isDarkSpace
+                        ? locked
+                          ? 'bg-white/5 border-white/10 opacity-60'
+                          : 'bg-white/10 border-teal-400/35'
+                        : locked
+                        ? 'bg-[#F8FAFC] border-[#E2E8F0] opacity-65'
+                        : 'bg-[#FFFDF8] border-[#E5D3B3]'
+                    }`}
+                  >
+                    <GemSwatchCanvas
+                      level={idx}
+                      size={46}
+                      locked={locked}
+                      isCosmic={isCosmicArena}
+                      isStormMode={isStorm}
+                      showRoman
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold truncate">
+                          {spec.roman}. {lang === 'RU' ? spec.nameRu : spec.nameEn}
+                        </span>
+                        <span className={`font-mono-num text-xs font-bold shrink-0 ${isStorm ? 'text-teal-300' : isDarkSpace ? 'text-amber-300' : 'text-[#B45309]'}`}>
+                          {spec.points}
+                        </span>
+                      </div>
+                      <div className={`text-xs mt-0.5 truncate ${isDarkSpace ? 'text-cyan-100/75' : 'text-[#64748B]'}`}>
+                        {locked ? t.lockedGem : lang === 'RU' ? spec.cutRu : spec.cutEn}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* HOW TO PLAY MODAL */}
+      {showRules && (
+        <div className="fixed inset-0 z-50 bg-[#050816]/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-lg max-h-[88dvh] rounded-2xl border-2 p-5 shadow-2xl flex flex-col ${
+              isDarkSpace
+                ? isStorm
+                  ? 'bg-[#072230] border-teal-400/60 text-white'
+                  : 'bg-[#12133B] border-cyan-400/50 text-white'
+                : 'bg-white border-[#E2C58E] text-[#1E293B]'
+            }`}
+          >
+            <div className={`flex items-center justify-between gap-4 pb-3 border-b ${isDarkSpace ? 'border-white/15' : 'border-[#EFE3CC]'}`}>
+              <h2 className="font-display text-lg font-bold">{t.howToTitle}</h2>
+              <button
+                type="button"
+                onClick={() => setShowRules(false)}
+                className={`h-9 px-3 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 ${
+                  isDarkSpace
+                    ? 'bg-white/10 hover:bg-white/15 border-white/20 text-white'
+                    : 'bg-[#FAF5EB] hover:bg-[#F3E9D2] border-[#DFCFAF] text-[#1E293B]'
+                }`}
+              >
+                {t.closeBtn}
+              </button>
+            </div>
+
+            <div className="touch-scroll mt-4 overflow-y-auto flex flex-col gap-2.5 pr-1">
+              {t.howToSteps.map((step, i) => (
+                <div
+                  key={step.title}
+                  className={`p-3.5 rounded-xl border flex items-start gap-3 ${
+                    isDarkSpace ? 'bg-white/8 border-teal-400/30' : 'bg-[#FFFDF8] border-[#E5D3B3]'
+                  }`}
+                >
+                  <GemSwatchCanvas level={[0, 3, 10, 7][i] ?? 0} size={36} isCosmic={i >= 2} isStormMode={i === 3 || isStorm} />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-bold">{step.title}</div>
+                    <p className={`text-xs mt-1 leading-relaxed ${isDarkSpace ? 'text-cyan-100/80' : 'text-[#475569]'}`}>
+                      {step.desc}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TOAST NOTIFICATION */}
+      {toastMessage && (
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-white border-2 border-[#FB7185] text-[#9F1239] text-xs sm:text-sm font-bold shadow-xl max-w-[90vw] text-center">
+          {toastMessage}
+        </div>
+      )}
+
+      {/* STANDALONE BROWSER AD PREVIEW OVERLAY */}
       {adOverlayType && (
-        <div className="fixed inset-0 z-50 bg-slate-950/90 flex flex-col items-center justify-center p-4 text-center">
-          <div className="w-12 h-12 rounded-full border-4 border-sky-400 border-t-transparent animate-spin mb-3" />
-          <div className="text-sm font-bold text-sky-300">
-            {adOverlayType === 'rewarded' ? t.adSimRewarded : t.adSimInterstitial}
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-[2px] flex flex-col items-center justify-center p-4 text-center">
+          <div className="bg-white border-2 border-[#E2C58E] rounded-2xl px-6 py-5 shadow-2xl flex flex-col items-center">
+            <div className="w-10 h-10 rounded-full border-3 border-[#F59E0B] border-t-transparent animate-spin mb-3" />
+            <div className="text-sm font-bold text-[#1E293B]">
+              {adOverlayType === 'rewarded' ? t.adSimRewarded : t.adSimInterstitial}
+            </div>
           </div>
         </div>
       )}
